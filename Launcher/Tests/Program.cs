@@ -314,6 +314,28 @@ Add("испорченный журнал: честно говорит, что и
     Check.Equal(old, State(untouched), "игра прежняя");
 });
 
+Add("отчёты: без согласия нет, ответ спрашивают один раз и хранят у игрока", () =>
+{
+    string folder = Path.Combine(temporary, "consent"), shipped = Path.Combine(folder, "c3.default.json"), mine = Path.Combine(folder, "user", "c3.json");
+    Directory.CreateDirectory(folder);
+    File.WriteAllText(shipped, "{\"sendReports\": true}");
+    int asked = 0;
+    string[] Files() => new[] { mine, shipped }.Where(File.Exists).ToArray();
+    bool Allowed(bool? answer) => C3ReportConsent.Allowed(Files(), shipped, mine, () => { asked++; return answer; }, _ => { });
+    Check.True(!C3ReportConsent.Given(Files(), shipped), "просьба сборки не согласие");
+    Check.True(!Allowed(null) && !File.Exists(mine), "окно не открылось: не шлёт и не запоминает");
+    Check.True(!Allowed(false) && !Allowed(true) && asked == 2, "«нет» запомнено и больше не спрашивает");
+    Directory.CreateDirectory(Path.GetDirectoryName(mine)!);
+    File.WriteAllText(mine, "{\n  // моя папка\n  \"gameRoot\": \"D:/C3\"\n}\n");
+    Check.True(Allowed(true) && Allowed(false) && asked == 3 && C3ReportConsent.Given(Files(), shipped), "«да» запомнено");
+    Check.True(File.ReadAllText(mine).Contains("// моя папка") && File.ReadAllText(mine).Contains("D:/C3"), "остальное в файле цело");
+    File.WriteAllText(shipped, "{\"sendReports\": false}");
+    Check.True(!Allowed(true) && asked == 3, "«нет» в файле сборки сильнее");
+    File.WriteAllText(shipped, "{\"sendReports\": true}");
+    Check.True(!C3ReportConsent.Allowed(new[] { shipped }, shipped, Path.Combine(shipped, "c3.json"), () => true, _ => { }), "ответ не записался: не шлёт");
+    return Task.CompletedTask;
+});
+
 Add("игра в другой папке: сотни запусков и завершений не принимает за свою", async () =>
 {
     if (!OperatingSystem.IsWindows()) return;

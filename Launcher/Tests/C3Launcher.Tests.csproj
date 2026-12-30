@@ -16,6 +16,8 @@
     <Compile Include="..\C3Updater.cs" Link="Launcher\C3Updater.cs" />
     <Compile Include="..\C3RunningGame.cs" Link="Launcher\C3RunningGame.cs" />
     <Compile Include="..\C3LauncherTexts.cs" Link="Launcher\C3LauncherTexts.cs" />
+    <Compile Include="..\C3ReportConsent.cs" Link="Launcher\C3ReportConsent.cs" />
+    <Compile Include="..\..\Assets\C3Runtime\Core\C3ConfigFile.cs" Link="Shared\C3ConfigFile.cs" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 

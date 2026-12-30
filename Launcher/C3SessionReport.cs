@@ -26,7 +26,7 @@ namespace C3Launcher
     // a later session. Windows only: elsewhere the launcher becomes the player.
     //
     // Only where a config file sets "sendReports" (the builds players get
-    // from the owner of a coordinator do, and their readme says so).
+    // from the owner of a coordinator do) and the player agreed (C3ReportConsent).
     internal static partial class C3SessionReport
     {
         internal const string Word = "--session-report";

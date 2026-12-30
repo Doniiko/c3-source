@@ -49,7 +49,7 @@ namespace C3Launcher
             string directory = AppContext.BaseDirectory;
             if (args.Length != 0 && args[0] == "match") return Match(Path.Combine(directory, PlayerName), args);
             if (args.Length != 0 && args[0] == C3SessionReport.Word)
-                return C3SessionReport.Run(args, ReportServer(ConfigFiles(directory, args.Length > 3 ? args[3] : null)));
+                return C3SessionReport.Run(args, AgreedServer(directory, args.Length > 3 ? args[3] : null, ask: false));
             C3CommandLine commandLine = C3CommandLine.Parse(args.Prepend(Environment.ProcessPath ?? PlayerName).ToArray());
             bool headless = commandLine.Has("batchmode") || commandLine.Has("nographics") || commandLine.Has("c3-help");
             var arguments = new List<string>(args);
@@ -116,7 +116,7 @@ namespace C3Launcher
                 arguments.AddRange(SplashWindow(commandLine));
             }
             string? named = commandLine.Has("c3-config") ? Path.GetFullPath(commandLine.Required("c3-config")) : null;
-            if (!OperatingSystem.IsWindows() || ReportServer(ConfigFiles(directory, named)) == null) report = null;
+            if (!OperatingSystem.IsWindows() || report != null && AgreedServer(directory, named, ask: true) == null) report = null;
             return Start(Path.Combine(directory, PlayerName), arguments, environment, headless,
                 player => { if (report != null) C3SessionReport.Watch(player, report, named); });
         }
@@ -124,6 +124,25 @@ namespace C3Launcher
         // The certificate this build's coordinator answers with, as the player reads it (C3Build.Server).
         private static C3ServerPin? ServerPin() => C3ServerPin.Read(Path.Combine(AppContext.BaseDirectory, "game",
             "C3Game_Data", "StreamingAssets", C3ServerPin.FileName));
+
+        // The coordinator for reports the player agreed to (C3ReportConsent).
+        // The question comes once, before the game starts.
+        private static C3ReportServer? AgreedServer(string directory, string? named, bool ask)
+        {
+            if (ReportServer(ConfigFiles(directory, named)) is not { } server) return null;
+            string[] files = ConfigFiles(directory, named).ToArray();
+            string shipped = Path.Combine(directory, "c3.default.json");
+            try
+            {
+                return (ask
+                    ? C3ReportConsent.Allowed(files, shipped, named ?? UserConfig(), C3ReportConsent.Ask, Console.Error.WriteLine)
+                    : C3ReportConsent.Given(files, shipped)) ? server : null;
+            }
+            catch (Exception exception) when (exception is Newtonsoft.Json.JsonException or IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
 
         // The coordinator that takes reports of the sessions; null where the
         // files name none, do not read, or do not ask for reports. The first

@@ -51,6 +51,24 @@ namespace C3Launcher
             ? $"Не удалось запустить {player}: {error}"
             : $"Could not start {player}: {error}";
 
+        public static string ReportsTitle => Russian ? "Отчёты об игре" : "Game reports";
+
+        public static string ReportsQuestion => Russian
+            ? "Отправлять отчёты об игре на сервер этой сборки? Они помогают находить вылеты и причины тормозов.\n\n" +
+              "После выхода из игры отправятся:\n" +
+              "• журнал игры: ваше имя в игре, процессор, видеокарта, память, версия Windows, ошибки;\n" +
+              "• насколько были заняты процессор и память;\n" +
+              "• при вылете: файлы сбоя и записи Windows о нём;\n" +
+              "• записи сетевых матчей вместе с чатом, если комнату создавали вы.\n\n" +
+              "На игру ответ не влияет. Изменить его можно позже, как написано в файле «ПРОЧТИ.txt»."
+            : "Send reports about the game to this build's server? They help to find crashes and slowdowns.\n\n" +
+              "After you leave the game it would send:\n" +
+              "• the game's log: your name in the game, processor, graphics card, memory, Windows version, errors;\n" +
+              "• how busy the processor and the memory were;\n" +
+              "• after a crash: the crash files and what Windows noted about it;\n" +
+              "• recordings of online matches, chat included, if you created the room.\n\n" +
+              "Your answer does not affect the game. ПРОЧТИ.txt says how to change it later.";
+
         public static string UpdateTitle => Russian ? "Обновление игры" : "Updating the game";
 
         public static string UpdateLooking => Russian ? "Вышла новая версия, сверяю файлы..." : "A new version is out, comparing files...";
