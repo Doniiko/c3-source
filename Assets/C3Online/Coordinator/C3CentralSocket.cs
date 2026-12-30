@@ -41,7 +41,7 @@ namespace C3Lobby
         // long sends the coordinator's ping. Tests shorten it.
         internal TimeSpan PingInterval { get; private set; } = TimeSpan.FromSeconds(30);
 
-        private readonly ClientWebSocket socket = new();
+        private WebSocket socket = new ClientWebSocket();
         private readonly CancellationTokenSource lifetime = new();
         private readonly BlockingCollection<C3CentralMessage> outgoing = new();
         private readonly ConcurrentQueue<C3CentralMessage> received = new();
@@ -72,15 +72,16 @@ namespace C3Lobby
             CancellationToken cancellationToken, TimeSpan? pingInterval = null)
         {
             C3CentralSocket central = new();
+            var client = (ClientWebSocket)central.socket;
+            C3ServerPin? pin = C3Build.Server is { } released && released.Names(uri) ? released : null;
             if (pingInterval is { } interval) central.PingInterval = interval;
             try
             {
                 try
                 {
-                    central.socket.Options.SetRequestHeader("User-Agent", C3CoordinatorApi.UserAgent);
+                    client.Options.SetRequestHeader("User-Agent", C3CoordinatorApi.UserAgent);
                     if (coordinatorToken.Length != 0)
-                        central.socket.Options.SetRequestHeader(C3CoordinatorApi.TokenHeader, coordinatorToken);
-
+                        client.Options.SetRequestHeader(C3CoordinatorApi.TokenHeader, coordinatorToken);
                 }
                 catch (Exception exception) when (exception is ArgumentException or FormatException)
                 {
@@ -90,7 +91,8 @@ namespace C3Lobby
                 // Mono's TLS handshake ignores cancellation and ends only when
                 // the server closes TCP: stop waiting at the deadline, and log
                 // how the abandoned connect ends.
-                Task connect = central.socket.ConnectAsync(uri, cancellationToken);
+                Task<WebSocket>? pinned = pin == null ? null : C3PinnedSocket.ConnectAsync(uri, pin, coordinatorToken, cancellationToken);
+                Task connect = pinned ?? client.ConnectAsync(uri, cancellationToken);
                 using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     if (await Task.WhenAny(connect, Task.Delay(Timeout.Infinite, waiting.Token)) != connect)
                     {
@@ -101,6 +103,11 @@ namespace C3Lobby
                         cancellationToken.ThrowIfCancellationRequested();
                     }
                 await connect;
+                if (pinned != null)
+                {
+                    central.socket = await pinned;
+                    client.Dispose();
+                }
             }
             catch
             {
@@ -108,7 +115,8 @@ namespace C3Lobby
                 throw;
             }
 
-            _ = central.ReceiveAsync();
+            // Off the caller's thread, so a round trip does not wait for its next frame.
+            _ = Task.Run(central.ReceiveAsync);
             _ = Task.Run(central.SendLoop);
             return central;
         }
@@ -131,6 +139,35 @@ namespace C3Lobby
         }
 
         public void Send(string json) => Enqueue(C3CentralMessage.OfText(json));
+
+        private const string ProbeStart = "{\"type\":\"ping\",\"id\":", AnswerStart = "{\"type\":\"pong\",\"id\":";
+        private readonly ConcurrentQueue<int> roundTrips = new();
+        // The last probe on its way, and when it went out.
+        private readonly object probing = new();
+        private string probe = string.Empty;
+        private long probeSent;
+
+        // Asks how long the way to the coordinator and back takes: the answer
+        // is measured as it arrives, in milliseconds (TryTakeRoundTrip).
+        internal void Probe(int id) => Send(ProbeStart + id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
+
+        internal bool TryTakeRoundTrip(out int milliseconds) => roundTrips.TryDequeue(out milliseconds);
+
+        // A probe's answer is not for the room.
+        private bool Answered(string text)
+        {
+            if (!text.StartsWith(AnswerStart, StringComparison.Ordinal)) return false;
+            lock (probing)
+            {
+                if (probe.Length != 0 && text.AsSpan(AnswerStart.Length).SequenceEqual(probe.AsSpan(ProbeStart.Length)))
+                {
+                    roundTrips.Enqueue((int)Math.Ceiling(
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - probeSent) * 1000.0 / System.Diagnostics.Stopwatch.Frequency));
+                    probe = string.Empty;
+                }
+            }
+            return true;
+        }
 
         public void Send(byte[] frame) => Enqueue(C3CentralMessage.OfBytes(frame));
 
@@ -190,9 +227,13 @@ namespace C3Lobby
                         break;
                     }
 
-                    received.Enqueue(result.MessageType == WebSocketMessageType.Text
-                        ? C3CentralMessage.OfText(Encoding.UTF8.GetString(buffer, 0, length))
-                        : C3CentralMessage.OfBytes(buffer.AsSpan(0, length).ToArray()));
+                    if (result.MessageType != WebSocketMessageType.Text)
+                    {
+                        received.Enqueue(C3CentralMessage.OfBytes(buffer.AsSpan(0, length).ToArray()));
+                        continue;
+                    }
+                    string text = Encoding.UTF8.GetString(buffer, 0, length);
+                    if (!Answered(text)) received.Enqueue(C3CentralMessage.OfText(text));
                 }
             }
             catch (Exception exception)
@@ -220,6 +261,8 @@ namespace C3Lobby
                     if (message.Text != null)
                     {
                         byte[] bytes = Encoding.UTF8.GetBytes(message.Text);
+                        if (message.Text.StartsWith(ProbeStart, StringComparison.Ordinal))
+                            lock (probing) (probe, probeSent) = (message.Text, System.Diagnostics.Stopwatch.GetTimestamp());
                         await socket.SendAsync(
                             new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, lifetime.Token);
                     }

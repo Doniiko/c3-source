@@ -28,6 +28,12 @@ namespace C3Presentation
         // back. Only time with a connection under way counts: going online
         // or entering the room never reaches the server.
         public TimeSpan StoppedAfter { get; set; } = TimeSpan.FromSeconds(30);
+        // An online match's host counts as lost once the room list has said
+        // so for this long: a short break in its network passes.
+        public TimeSpan HostLostAfter { get; set; } = TimeSpan.FromSeconds(15);
+        // From then on the first keeper of a copy has this long to go on
+        // with the match before the second one is offered it.
+        public TimeSpan ReserveAfter { get; set; } = TimeSpan.FromSeconds(40);
     }
 
     // The way back into the remembered match, from the main menu or the
@@ -52,6 +58,7 @@ namespace C3Presentation
         private TimeSpan RetryDelay => process.RejoinTimes.RetryDelay;
         private TimeSpan GiveUpWithin => process.RejoinTimes.GiveUpWithin;
         private TimeSpan StoppedAfter => process.RejoinTimes.StoppedAfter;
+        private TimeSpan HostLostAfter => process.RejoinTimes.HostLostAfter;
 
         // The networks whose rooms a remembered match may be in.
         private readonly IC3RoomConnector[] networks;
@@ -70,9 +77,13 @@ namespace C3Presentation
         // The host said the server stopped; nothing is tried until it says
         // where the match resumed.
         private bool hostStopped;
+        internal bool HostStopped => hostStopped;
         // Where the room's host said the match resumed, read in the room's
         // update and applied after it.
         private NetworkConnectEndpoint? movedTo;
+        // Since when the room list says the host is gone; 0 while it does not.
+        private long hostGoneSince;
+        private long standingAt;
         // Seconds a connection has tried the server since its last answer.
         private double unanswered;
         private long updatedAt = Stopwatch.GetTimestamp();
@@ -131,6 +142,19 @@ namespace C3Presentation
         // its host said it stopped: Rejoin is not offered. It may only be
         // this player's network.
         public bool Stopped { get; private set; }
+
+        // What the room list last said of the match's room; null before it
+        // did, as while this player is not online.
+        public C3MatchRoomStanding? Standing { get; private set; }
+
+        // The host's computer, which the match server runs on, is gone from
+        // the network and the server does not answer: the match goes on only
+        // from a copy (C3MatchBackups).
+        public bool HostLost { get; private set; }
+
+        // Lost for ReserveAfter more: the player with the second copy may go
+        // on with the match too, as the first one did not.
+        public bool ReserveTurn { get; private set; }
 
         // Stopped after it answered this rejoin, or as its host said: the
         // server, not the way to it, is gone, so Abandon forgets the match.
@@ -267,6 +291,7 @@ namespace C3Presentation
             long now = Stopwatch.GetTimestamp();
             if (connection is { Status: null }) unanswered += (double)(now - updatedAt) / Stopwatch.Frequency;
             updatedAt = now;
+            UpdateStanding(now);
             if (connection == null && !entering && !hostStopped && now >= retryAt) Open();
             bool stopped = hostStopped ||
                 refused == null && connection?.Status == null && unanswered >= StoppedAfter.TotalSeconds;
@@ -274,6 +299,26 @@ namespace C3Presentation
             Stopped = stopped;
             if (stopped) Debug.Log($"C3 rejoin: the match server has not answered for {StoppedAfter.TotalSeconds:0}s; it counts as stopped.");
             Changed?.Invoke();
+        }
+
+        // Twice a second: the list may hold many rooms.
+        private void UpdateStanding(long now)
+        {
+            if (!Match.IsOnline || now < standingAt) return;
+            standingAt = now + Stopwatch.Frequency / 2;
+            C3MatchRoomStanding? standing = networks.FirstOrDefault(network => network.Reaches(Match))?.Standing(Match);
+            // Off line, this player's own network may be what is gone.
+            if (standing is not { HostGone: true } || connection?.Status != null) hostGoneSince = 0;
+            else if (hostGoneSince == 0) hostGoneSince = now;
+            bool lost = hostGoneSince != 0 && now - hostGoneSince >= HostLostAfter.TotalSeconds * Stopwatch.Frequency;
+            bool turn = lost && now - hostGoneSince >= (HostLostAfter + process.RejoinTimes.ReserveAfter).TotalSeconds * Stopwatch.Frequency;
+            bool changed = lost != HostLost || turn != ReserveTurn || standing?.ContinuedIn != Standing?.ContinuedIn ||
+                standing == null != (Standing == null);
+            if (lost && !HostLost) Debug.Log("C3 rejoin: the host's computer is gone from the network.");
+            Standing = standing;
+            HostLost = lost;
+            ReserveTurn = turn;
+            if (changed) Changed?.Invoke();
         }
 
         // The seat goes for good. The match is forgotten now, whatever the

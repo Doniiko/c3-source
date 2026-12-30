@@ -17,7 +17,7 @@ namespace C3Launcher
     internal sealed class C3Dialogs
     {
         private const string Title = "Cossacks 3";
-        private const string FolderPrompt = "Pick the Cossacks 3 folder, the one that holds its data folder.";
+        private static string FolderPrompt => C3LauncherTexts.FolderPrompt;
 
         private C3Dialogs()
         {
@@ -44,7 +44,7 @@ namespace C3Launcher
                     "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", FolderPrompt);
                 if (code == 0) return TrimFolder(output);
                 if (error.Contains("User canceled")) return null;
-                throw new InvalidOperationException($"No folder dialog could open: {error.Trim()}");
+                throw new InvalidOperationException(C3LauncherTexts.NoFolderDialog(error.Trim()));
             }
 
             foreach (string[] command in new[]
@@ -59,7 +59,7 @@ namespace C3Launcher
                     if (code == 1) return null;
                 }
             }
-            throw new InvalidOperationException("No folder dialog could open: neither zenity nor kdialog runs");
+            throw new InvalidOperationException(C3LauncherTexts.NoFolderDialog(C3LauncherTexts.NoDialogProgram));
         }
 
         public void Message(string text, bool error = true)
@@ -132,7 +132,7 @@ namespace C3Launcher
         private static string? PickWindowsFolder()
         {
             string? folder = C3Platform.PickFolder(out int failure);
-            if (failure != 0) throw new InvalidOperationException($"No folder dialog could open: {Marshal.GetExceptionForHR(failure)?.Message}");
+            if (failure != 0) throw new InvalidOperationException(C3LauncherTexts.NoFolderDialog(Marshal.GetExceptionForHR(failure)?.Message ?? string.Empty));
             return folder;
         }
     }

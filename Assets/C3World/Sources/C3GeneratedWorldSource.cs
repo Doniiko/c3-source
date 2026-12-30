@@ -313,7 +313,7 @@ namespace C3World
             for (int index = 0; index < setup.Countries.Count; index++)
             {
                 string countrySid = setup.Countries[index].CountrySid;
-                PlayerSlotId slot = new(checked((uint)index + 1));
+                PlayerSlotId slot = C3MatchSetup.SlotOf(index);
                 foreach (C3ResearchId id in C3StartingSet.Research(catalogs.Research, countrySid,
                              settings.Research(option, countrySid)))
                     yield return new C3StartingResearch(slot, id);
@@ -328,7 +328,7 @@ namespace C3World
             {
                 C3MatchCountry player = setup.Countries[index];
                 participants[index] = new WorldParticipant(
-                    new PlayerSlotId(checked((uint)index + 1)),
+                    C3MatchSetup.SlotOf(index),
                     $"player{index}",
                     player.CountrySid,
                     checked((byte)player.Team),
@@ -375,7 +375,7 @@ namespace C3World
             for (int index = 0; index < setup.Countries.Count; index++)
             {
                 GeneratorVector2 spawn = generated.SeatAt(setup.SpawnPoint(index), setup.Seat(index));
-                PlayerSlotId slot = new(checked((uint)index + 1));
+                PlayerSlotId slot = C3MatchSetup.SlotOf(index);
                 C3StartingPlan plan = settings.Plan(setup.Rules.StartingUnits,
                     setup.Countries[index].CountrySid, spawn.X, spawn.Z);
                 foreach ((C3ResourceKind kind, int amount) in plan.Resources)

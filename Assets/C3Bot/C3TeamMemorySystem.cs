@@ -210,7 +210,12 @@ namespace C3Bot
             if (tick >= lastResourceTick + (ulong)math.max(1, vision.Period))
             {
                 RebuildResources(tick, force: false);
-                foreach ((int team, C3TeamMemory memory) in teams) CopySight(team, memory, tick);
+                // Each team writes its own memory only.
+                NativeArray<JobHandle> copies = new(teams.Count, Allocator.Temp);
+                int copy = 0;
+                foreach ((int team, C3TeamMemory memory) in teams) copies[copy++] = Copy(team, memory, tick).Schedule();
+                JobHandle.CompleteAll(copies);
+                copies.Dispose();
             }
         }
 
@@ -398,11 +403,13 @@ namespace C3Bot
         }
 
         // The cells in sight: their resources and deposits as they are now.
-        private void CopySight(int team, C3TeamMemory memory, ulong tick)
+        private void CopySight(int team, C3TeamMemory memory, ulong tick) => Copy(team, memory, tick).Run();
+
+        private CopyResources Copy(int team, C3TeamMemory memory, ulong tick)
         {
             C3VisionSystem vision = World.GetExistingSystemManaged<C3VisionSystem>();
             ref C3VisionGrid grid = ref vision.Grid;
-            new CopyResources
+            return new CopyResources
             {
                 Memory = memory,
                 Team = team,
@@ -415,7 +422,7 @@ namespace C3Bot
                 Closed = closed,
                 Grid = Grid,
                 Tick = tick
-            }.Run();
+            };
         }
 
         // The resources of a kind that can be gathered now in the cells of a

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-C3-Exception
 // Copyright (C) C3 contributors
 
+using System.Collections.Generic;
 using C3World;
 using Unity.Collections;
 using Unity.Entities;
@@ -316,6 +317,46 @@ namespace C3Gameplay
                 },
                 queueMode,
                 cancelCombat: queueMode != C3OrderQueueMode.Append);
+            return C3UnitCommandResult.Applied;
+        }
+
+        // A builder's orders for a line of sites, the first with the queue
+        // mode and the rest after it: what a Build for each does, but the
+        // recipient is checked and its requests are found once. A long wall
+        // gives tens of builders hundreds of pieces each.
+        public static C3UnitCommandResult BuildLine(
+            EntityManager entityManager,
+            Entity recipient,
+            List<(ulong Site, float2 Point, float2 Direction)> line,
+            uint commandPlayerSlot,
+            C3OrderQueueMode queueMode)
+        {
+            if (!CanMove(entityManager, recipient)) return C3UnitCommandResult.InvalidRecipient;
+            DynamicBuffer<C3OrderRequest> requests = entityManager.GetBuffer<C3OrderRequest>(recipient);
+            requests.EnsureCapacity(requests.Length + line.Count);
+            for (int index = 0; index < line.Count; index++)
+            {
+                (ulong site, float2 point, float2 direction) = line[index];
+                if (site == 0 || !math.all(math.isfinite(point)) || !math.all(math.isfinite(direction))) continue;
+                C3OrderQueueMode mode = index == 0 ? queueMode : C3OrderQueueMode.Append;
+                requests.Add(new C3OrderRequest
+                {
+                    Kind = C3OrderRequestKind.Apply,
+                    Order = new C3UnitOrder
+                    {
+                        Kind = C3UnitOrderKind.Build,
+                        TargetEntityId = site,
+                        BuilderPoint = point,
+                        TargetDirection = math.lengthsq(direction) > 0.000001f
+                            ? math.normalize(direction)
+                            : new float2(0f, 1f),
+                        CommandPlayerSlot = commandPlayerSlot
+                    },
+                    QueueMode = mode,
+                    CancelCombat = mode != C3OrderQueueMode.Append ? (byte)1 : (byte)0
+                });
+            }
+
             return C3UnitCommandResult.Applied;
         }
 

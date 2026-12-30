@@ -173,19 +173,19 @@
     height: 47px;
     -unity-background-scale-mode: scale-to-fit;
 }
-/* C3Sidebar: the frame panel at the screen's left edge, or centred while the
-   main menu has nothing beside it, on a flat fill in place of the frame's own
+/* C3Sidebar: the frame panel at the screen's right edge, on a flat fill in place of the frame's own
    background art. Fit sizes the panel and scales the column from its top left. */
 .c3-sidebar { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
 .c3-sidebar > .c3-sidebar-panel {
     position: absolute;
-    left: 0;
+    right: 0;
     top: 0;
     bottom: 0;
     background-color: rgba(22, 16, 12, .92);
     overflow: visible;
 }
-.c3-sidebar-centered > .c3-sidebar-panel { left: 50%; translate: -50% 0; }
+/* The column holds the right edge: the build line goes to the other corner. */
+.c3-sidebar > .c3-build-line-overlay { left: 0; right: auto; align-items: flex-start; transform-origin: left bottom; }
 .c3-sidebar-panel > .c3-material-frame .c3-frame-background { display: none; }
 .c3-sidebar-panel > .c3-slot { overflow: visible; }
 .c3-sidebar-column { flex-shrink: 0; overflow: visible; transform-origin: left top; }
@@ -201,6 +201,12 @@
 .c3-sidebar-centered .c3-sidebar-mark { width: 140px; height: 56px; margin-top: -34px; }
 .c3-sidebar-column > #sidebar-content { align-self: stretch; }
 .c3-sidebar-workspace { position: absolute; }
+/* A room's readiness over its Ready button, in the room or in the sidebar
+   beside it (C3LobbyRoomScreen.ActionsHost): what the player is now. */
+.c3-controls .unity-label.c3-lobby-ready-status { width: 270px; margin: 0; padding: 0; font-size: 19px; color: var(--c3-text-attention); white-space: normal; -unity-text-align: middle-center; }
+.c3-controls .unity-label.c3-lobby-ready-status-good { color: var(--c3-text-positive); }
+.c3-controls .unity-label.c3-lobby-ready-status-full,
+.c3-controls .c3-button.c3-lobby-fully-ready > .c3-button-caption { color: rgb(255, 214, 92); }
 /* A screen in the workspace beside the sidebar: the menu's background and
    the sidebar's mark and build line stand in for its own, its window's
    shadow draws past the workspace, and Custom Game's lifted shell lines up

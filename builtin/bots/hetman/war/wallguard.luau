@@ -123,6 +123,11 @@ function wallguard.think()
    if walls.radius <= 0 then
       return
    end
+   -- In peace nobody takes a piece on the town's own ground, and a guard that
+   -- shoots over the border dies of his own shot.
+   if world.economy.peace then
+      return
+   end
    local protection = c3.data.rules.protection_radius
    -- Spaced so that the piece midway between two points is still within
    -- reach of one, with a margin for the soldiers' shuffle.

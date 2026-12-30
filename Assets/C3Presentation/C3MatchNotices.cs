@@ -108,6 +108,9 @@ namespace C3Presentation
         private ulong lastEventSequence;
         private uint eventRestarts;
         private double alarmReadyAt;
+        private readonly C3AttackPlaces attacks = new();
+        private double attacksReadyAt;
+        private readonly C3SupplyWatch supplies = new();
         private ulong lastJumpEvent;
         private Vector3? lastJumpAlarm;
         private double lastJumpExpiresAt;
@@ -201,10 +204,22 @@ namespace C3Presentation
             ShowMatchEnd();
         }
 
+        private readonly C3ConnectionWatch connection = new();
+
+        private void WatchConnection()
+        {
+            if (Replaying || !client.Players.IsJoined || client.Control.WaitingForPlayers || IsPaused ||
+                client.World.GetExistingSystemManaged<C3NetworkTransportSystem>()?.ServerLink is not { } link) return;
+            if (!connection.Sample(UnityEngine.Time.realtimeSinceStartupAsDouble, link.Ping, link.Quality)) return;
+            UnityEngine.Debug.Log(FormattableString.Invariant($"C3 connection: poor, ping={link.Ping}ms quality={link.Quality:F3}"));
+            sink.ConnectionPoor(link.Ping, link.Quality);
+        }
+
         public void Update()
         {
             ShowMatchEnd();
             ShowDropped();
+            WatchConnection();
             if (!chatHintShown && (!Replaying || client.SpectatorChatSender != null) &&
                 (client.Players.IsJoined || client.SpectatorChatSender != null) && client.Bootstrap != null &&
                 !client.Control.WaitingForPlayers && Ui?.IsLoadingScreenActive != true)
@@ -218,6 +233,7 @@ namespace C3Presentation
             if (client.Players.IsJoined && client.Roster.IdleBots != idleBots) ShowIdleBots();
             ShowNotifications();
             ShowAlarms();
+            ShowSupplies();
             ShowPings();
             ShowEconomyReplies();
             ShowCommandRejections();
@@ -230,6 +246,9 @@ namespace C3Presentation
             if (!visualEvents.IsEmptyIgnoreFilter)
                 eventRestarts = visualEvents.GetSingleton<C3ClientEventTrackState>().Restarts;
             alarmReadyAt = 0;
+            attacksReadyAt = 0;
+            attacks.Clear();
+            supplies.Clear();
             lastJumpEvent = 0;
             lastJumpAlarm = null;
             lastJumpExpiresAt = 0;
@@ -322,7 +341,9 @@ namespace C3Presentation
         // An attack on or by an object of this player off the screen, the
         // attacked side first; a healer raises none. The alarm logs its
         // message, marks the minimap at the object and sounds; one per
-        // AlarmIntervalSeconds of the presented view's game time.
+        // AlarmIntervalSeconds of the presented view's game time. Between two
+        // alarms an attack at a new place still marks the minimap, and every
+        // place is kept for the camera key.
         private void ShowAlarms()
         {
             if (visualEvents.CalculateEntityCount() != 1 ||
@@ -338,6 +359,9 @@ namespace C3Presentation
             if (events.Length == 0 || events[events.Length - 1].Value.Sequence <= lastEventSequence) return;
             replication ??= client.World.GetExistingSystemManaged<C3ClientReplicationReceiveSystem>();
             using NativeArray<C3VisualEvent> pending = events.ToNativeArray(Allocator.Temp);
+            // A big battle starts attacks by the hundred: places are looked up once a second.
+            bool places = now >= attacksReadyAt;
+            if (places) attacksReadyAt = now + 1;
             foreach (C3VisualEvent entry in pending)
             {
                 C3ReplicatedEvent value = entry.Value;
@@ -356,7 +380,8 @@ namespace C3Presentation
                     }
                     continue;
                 }
-                if (now < alarmReadyAt) continue;
+                bool alarm = now >= alarmReadyAt;
+                if (!alarm && !places) continue;
                 if (value.Kind != C3ReplicatedEventKind.AttackStarted ||
                     (C3WeaponKind)value.Data == C3WeaponKind.Heal) continue;
                 C3LogMessage message;
@@ -368,13 +393,39 @@ namespace C3Presentation
                 else
                     continue;
                 if (OnScreen(position)) continue;
+                bool attacked = message == C3LogMessage.AlarmAttacked;
+                bool newPlace = attacked && attacks.Record(position, now);
+                if (!alarm)
+                {
+                    if (newPlace) sink.MarkAttack(new Vector2(position.x, position.z));
+                    continue;
+                }
                 alarmReadyAt = now + AlarmIntervalSeconds;
                 sink.Log(message, new C3HudPlace(own, position));
                 lastJumpEvent = 0;
-                lastJumpAlarm = position;
+                lastJumpAlarm = attacked ? null : position;
                 lastJumpExpiresAt = EventSeconds(value.Tick) + 3;
                 pingJump = null;
                 sink.Alarm(new Vector2(position.x, position.z));
+            }
+        }
+
+        // The player's own stocks that the army will soon use up.
+        private void ShowSupplies()
+        {
+            if (Replaying || !localPlayers.TryGetSingleton(out C3LocalPlayer local) || !local.PrimarySlot.IsValid ||
+                local.IsSpectator || !TryGameTime(out double now)) return;
+            EntityManager entities = client.World.EntityManager;
+            uint slot = local.PrimarySlot.Value;
+            if (C3ClientReplicationReceiveSystem.EconomyOf(entities, slot) is not { } economy ||
+                C3ClientReplicationReceiveSystem.StatisticsOf(entities) is not { } statistics ||
+                !statistics.Players.TryGetValue(slot, out C3PlayerStatistics? own) || !supplies.Sample(now, own)) return;
+            for (int kind = 0; kind < C3SupplyWatch.Kinds.Length; kind++)
+            {
+                C3ResourceKind resource = C3SupplyWatch.Kinds[kind];
+                if (supplies.Warning(kind, economy.Resources.Available(resource), client.Control.Speed, RealClock()) is { } left)
+                    sink.SupplyRunsOut(resource, left);
+                sink.SupplyLow(resource, supplies.RunningOut(kind));
             }
         }
 
@@ -399,7 +450,9 @@ namespace C3Presentation
                 position = ping;
                 return true;
             }
-            if (!TryGameTime(out double now) || now >= lastJumpExpiresAt) return false;
+            if (!TryGameTime(out double now)) return false;
+            if (now >= lastJumpExpiresAt || lastJumpEvent == 0 && !lastJumpAlarm.HasValue)
+                return attacks.Next(now, RealClock(), out position);
             if (lastJumpAlarm.HasValue)
             {
                 position = lastJumpAlarm.Value;
@@ -531,6 +584,12 @@ namespace C3Presentation
             if (process.Settings.HelpersOff) return;
             C3RosterView roster = client.Roster;
             if (ping.Player < 0 || ping.Player >= roster.Players.Count) return;
+            if (ping.Ping.Kind == C3PingKind.Info && C3PingTopics.TryBotAnswer(ping.Ping.Item, out uint bot, out string answer))
+            {
+                foreach (WorldParticipant participant in client.Bootstrap?.Blueprint.Participants ?? Array.Empty<WorldParticipant>())
+                    if (participant.SlotId.Value == bot) sink.BotAnswer(participant, ColorOf(participant.Color), answer);
+                return;
+            }
             C3RosterPlayer sender = roster.Players[ping.Player];
             Color colour = OwnerColour(sender) ?? Color.white;
             // A plan, or a HUD fact about no object, has no place to mark or
@@ -820,7 +879,18 @@ namespace C3Presentation
                 ? text.StreamerNames.Display(roster[by].Name, settings.Current) : null, client.Control.ResumesAt);
         }
 
-        private void OnSpeedChanged(float speed) => sink.SpeedChanged(speed);
+        // Automatic speed goes down and up in steps: the first step down is
+        // told, and the chosen speed's return.
+        private bool speedLowered;
+
+        private void OnSpeedChanged(float speed)
+        {
+            bool lowered = client.Control.SpeedLowered;
+            if (!lowered) sink.SpeedChanged(speed);
+            else if (!speedLowered) sink.SpeedLowered();
+            speedLowered = lowered;
+        }
+
         private void OnSpeedRejected(C3SetSpeedRejectReason reason) => sink.SpeedRejected(reason);
 
         // The original logs a player leaving; joining is this project's notice.

@@ -43,6 +43,10 @@ local MINE = 3
 local WOOD = 4
 local SURVEY = 5
 local FIGHT = 6
+-- What waits until the army's own upgrades are under way: a mine's third
+-- upgrade, the iron and coal mines' and the dear quarrying one.
+local MINE_LATER = 6.4
+local QUARRY_LATER = 6.6
 local ACADEMY_SPARE = 7
 local HEAL = 8
 local WORTH: { [C3UpgradeEffectType]: number } = {
@@ -90,6 +94,29 @@ local MOST_GAIN = 0.5
 -- attack and defence cost little, and foot without them loses a fight in
 -- the sixth minute ten to one.
 local MINE_LEVEL = 2
+-- And no mine more than three times (its first upgrade is level 2): the
+-- rest of the gold is for the barracks and the academy.
+local MINE_MOST = 4
+-- A gold mine's second upgrade pays for the army's; the third waits for them.
+local MINE_EARLY = 3
+-- How much more an academy's upgrade of the army counts than a barracks'.
+local ACADEMY_FIRST = 3
+-- An upgrade for fewer than this many costs no more than this.
+local HANDFUL = 12
+local HANDFUL_COST = 5000
+-- A harvest of wood or stone dearer than this waits for the army's.
+local QUARRY_COST = 9000
+-- A harvest of food as dear waits while this much food lies about.
+local FOOD_PLENTY = 12000
+-- The share of the gold at hand the next century keeps from the hires.
+local ADVANCE_SHARE = 0.5
+-- The academy's upgrades a land army has little of: for ships and fishing,
+-- for the guns a depot casts, and hidden deposits. What guns it has in the
+-- field are weighed as the rest of the army is.
+local ASIDE: { [string]: boolean } = {}
+for _, number in { 5, 7, 28, 29, 30, 16, 17, 18, 19, 20, 21, 27, 22 } do
+   ASIDE[tostring(number)] = true
+end
 local MINE_MINUTE = 6
 -- A gold mine is deepened a level further from its minute: sold food buys
 -- less gold the more is sold, so gold is dug.
@@ -103,6 +130,9 @@ local MINE_OUTPUT_RATE = 32 / 250
 local FIGHT_MINUTE = 1.5
 -- The soldiers of a kind from which its upgrades are worth their price.
 local FIELDED = 12
+-- A stock that pays an upgrade so many times over does not wait for them: a
+-- kind is drilled from the first of it a line trains.
+local RICH = 8
 local FIGHT_FOOD = 700
 -- And this much iron: a smith's upgrade takes the iron of seven hundred
 -- pikemen at once, and every barracks stands until the mines dig it again.
@@ -172,6 +202,15 @@ local function healing_repays(
    return false
 end
 
+local function rich(costs: { Cost }): boolean
+   for _, cost in costs do
+      if (plan.budget[cost.kind] or 0) < cost.amount * RICH then
+         return false
+      end
+   end
+   return true
+end
+
 local function of(costs: { Cost }, kind: C3ResourceKind): number
    for _, cost in costs do
       if cost.kind == kind then
@@ -197,6 +236,8 @@ type Offer = {
 -- research in.
 local offers: { Offer } = {}
 local busy: { [number]: boolean } = {}
+-- The buildings that started one, not those that wait for its price.
+local started: { [number]: boolean } = {}
 local deepened_at: number?
 
 function research.save(): number?
@@ -207,12 +248,35 @@ function research.load(at: number?)
    deepened_at = if at and math.abs(at) < math.huge then at else nil
 end
 
+-- Whether an upgrade's gold is worth keeping for: the soldiers it improves
+-- are many enough for its price, or a body of them at least and what the
+-- town has too much of pays it at the market.
+local BODY = 40
+local function worth_waiting(offer: Offer): boolean
+   local gold = of(offer.option.costs, Resource.Gold)
+   return gold <= GOLD_A_HEAD * offer.heads
+      or offer.heads >= BODY
+         and gold - math.max(0, plan.budget[Resource.Gold] or 0) <= market.surplus_gold()
+end
+
+-- Whether a barracks, stable or academy stands idle with an upgrade of the
+-- army to start: the mines' later levels wait for it.
+local function army_waits(): boolean
+   for _, offer in offers do
+      if offer.worth == FIGHT and not started[offer.host] and worth_waiting(offer) then
+         return true
+      end
+   end
+   return false
+end
+
 -- A mine that repays the investment gets first use of surplus materials.
 -- The budget already keeps the established production lines running.
 local function deepen()
    if deepened_at and world.seconds - deepened_at < MINE_STAFF_SECONDS then
       return
    end
+   local waits: boolean? = nil
    for _, offer in offers do
       if offer.worth > MINE_INVESTMENT then
          break
@@ -221,6 +285,14 @@ local function deepen()
          continue
       end
       local option = offer.option
+      if option.level > MINE_EARLY then
+         if waits == nil then
+            waits = army_waits()
+         end
+         if waits then
+            continue
+         end
+      end
       local gold, food = of(option.costs, Resource.Gold), of(option.costs, Resource.Food)
       if (plan.budget[Resource.Food] or 0) - food < FIGHT_FOOD then
          continue
@@ -232,7 +304,7 @@ local function deepen()
          and (plan.budget[Resource.Gold] or 0) - gold >= floor
       then
          plan.take(option.costs)
-         busy[offer.host] = true
+         busy[offer.host], started[offer.host] = true, true
          deepened_at = world.seconds
          c3.command.research { host_id = offer.host, research = option.research }
          c3.report("research", { research = option.research or "", cost = offer.cost })
@@ -299,6 +371,7 @@ local function start(first: boolean)
          offer.worth ~= MINE_INVESTMENT
          and offer.before_building == first
          and not busy[offer.host]
+         and not ((offer.worth == MINE_LATER or offer.worth == QUARRY_LATER) and army_waits())
       then
          local iron = of(offer.option.costs, Enums.ResourceKind.Iron)
          local gold = of(offer.option.costs, Resource.Gold)
@@ -330,8 +403,9 @@ local function start(first: boolean)
             or offer.option.access ~= Enums.EconomyBlockReason.None
          then
             if
-               offer.worth == FIGHT
-               and of(offer.option.costs, Enums.ResourceKind.Gold) > GOLD_A_HEAD * offer.heads
+               offer.worth == FIGHT and not worth_waiting(offer)
+               or offer.worth == MINE_LATER
+               or offer.worth == QUARRY_LATER
             then
                continue
             end
@@ -364,7 +438,7 @@ local function start(first: boolean)
             continue
          end
          plan.take(offer.option.costs)
-         busy[offer.host] = true
+         busy[offer.host], started[offer.host] = true, true
          c3.command.research { host_id = offer.host, research = offer.option.research }
          c3.report("research", { research = offer.option.research or "", cost = offer.cost })
       end
@@ -389,7 +463,23 @@ function research.budget()
       plan.budget[Resource.Gold] -= kept
       return
    end
-   if not advancing or picture.intruding > 0 then
+   if picture.intruding > 0 then
+      return
+   end
+   -- The advance trains nobody by itself: what still has to be built for
+   -- it, and the hall it opens, keep their price from the hires.
+   local hall = world.fact_of(age.project())
+   if hall then
+      for _, cost in hall.base_costs do
+         local kept = math.min(cost.amount, math.max(0, plan.budget[cost.kind] or 0))
+         research_fund[cost.kind] = kept
+         plan.budget[cost.kind] -= kept
+      end
+      if world.count(world.ROLE.barracks18) == 0 and hall.ai_role == world.ROLE.barracks18 then
+         return
+      end
+   end
+   if not advancing then
       return
    end
    for _, center in world.standing(world.ROLE.center) do
@@ -404,7 +494,7 @@ function research.budget()
          then
             continue
          end
-         if world.economy.peace then
+         if world.economy.peace or levels.late_share > 0 then
             market.fund_advance(option.costs)
          end
          for _, cost in option.costs do
@@ -413,8 +503,10 @@ function research.budget()
             local due = if gap <= treasury.forecast(cost.kind, 90)
                then cost.amount
                else cost.amount * 0.5
-            local kept = math.min(cash, due)
-            research_fund[cost.kind] = kept
+            -- Once all of it is there it is paid; until then the barracks
+            -- go on with a share.
+            local kept = if gap <= 0 then cost.amount else math.min(cash * ADVANCE_SHARE, due)
+            research_fund[cost.kind] = (research_fund[cost.kind] or 0) + kept
             plan.budget[cost.kind] -= kept
          end
          return
@@ -461,6 +553,7 @@ function research.think(first: boolean)
    looked = world.seconds
    table.clear(offers)
    table.clear(busy)
+   table.clear(started)
    -- A kind is fielded from so many of it: an upgrade for a handful of
    -- officers is gold the foot does not get.
    local count: { [string]: number } = {}
@@ -583,7 +676,12 @@ function research.think(first: boolean)
                local value = market_value(option.costs)
                local host = world.fact(building)
                if worth == MINE then
-                  if option.level > levels.mine_level then
+                  -- What pays back after the war has begun is not bought
+                  -- with the gold of the men who begin it.
+                  if
+                     option.level > math.min(levels.mine_level, MINE_MOST)
+                     or build.gathering() and option.level > 1
+                  then
                      continue
                   end
                   local gold = host ~= nil
@@ -620,14 +718,30 @@ function research.think(first: boolean)
                         heads, mine_return = if pit then pit.occupants else 0, returns * value
                      end
                   end
+                  if
+                     worth == MINE
+                     and world.minutes >= GOLD_MINUTE
+                     and (option.level > MINE_EARLY or not gold)
+                  then
+                     worth = MINE_LATER
+                  end
                   if invest and option.running then
                      deepening = true
                   end
                   id = id .. "@" .. building.id
                elseif worth == SURVEY then
                   wanted = opening.apart and world.built(world.ROLE.port) > 0 and workers.spare
+               elseif
+                  worth == HARVEST
+                  and price(option.costs) > QUARRY_COST
+                  and (world.stock[Resource.Food] or 0) >= FOOD_PLENTY
+               then
+                  wanted = false
                elseif worth == WOOD then
                   wanted = wood
+                  if price(option.costs) > QUARRY_COST then
+                     worth = QUARRY_LATER
+                  end
                elseif worth == FIGHT then
                   wanted = false
                   -- What trains a kind faster or cheaper is worth the kind
@@ -635,9 +749,10 @@ function research.think(first: boolean)
                   -- casts.
                   local line = option.effect == Effect.BuildTimePercent
                      or option.effect == Effect.PricePercent
+                  local plenty = rich(option.costs)
                   for _, target in option.targets do
                      if not line or trained[target] then
-                        wanted = wanted or fielded[target] == true
+                        wanted = wanted or fielded[target] == true or plenty and trained[target] == true
                         heads += count[target] or 0
                         strength += force[target] or 0
                         local fact = if trained[target] then world.fact_of(target) else nil
@@ -651,7 +766,18 @@ function research.think(first: boolean)
                   if option.seconds > contact then
                      strength *= contact / option.seconds
                   end
-                  wanted = wanted and world.minutes >= FIGHT_MINUTE
+                  -- A dear one for a handful, a few guns say, waits for a full treasury.
+                  wanted = wanted
+                     and world.minutes >= FIGHT_MINUTE
+                     and (heads >= HANDFUL or plenty or price(option.costs) <= HANDFUL_COST)
+                     -- What only the guns gain waits behind the foot's shot.
+                     and (
+                        opening.apart
+                        or plenty
+                        or host == nil
+                        or host.ai_role ~= world.ROLE.academy
+                        or not ASIDE[string.match(id, "(%d+)$") or ""]
+                     )
                end
                if
                   shipyards
@@ -671,9 +797,26 @@ function research.think(first: boolean)
                      worth, wanted = ACADEMY_SPARE, true
                   end
                end
+               -- On land a full treasury buys the academy's other projects too.
+               if
+                  worth == nil
+                  and not opening.apart
+                  and host ~= nil
+                  and host.ai_role == world.ROLE.academy
+                  and option.effect ~= Effect.Healing
+                  and option.access == Enums.EconomyBlockReason.None
+                  and not ASIDE[string.match(id, "(%d+)$") or ""]
+                  and rich(option.costs)
+               then
+                  worth, wanted = ACADEMY_SPARE, true
+               end
                local share = if PERCENT[option.effect]
                   then math.clamp(math.abs(option.value) / 100, LEAST_GAIN, MOST_GAIN)
                   else LEVEL_GAIN
+               -- The academy's serve every shooter there is and will be.
+               if worth == FIGHT and host ~= nil and host.ai_role == world.ROLE.academy then
+                  share *= ACADEMY_FIRST
+               end
                local open = option.access == Enums.EconomyBlockReason.None
                   or option.access == Enums.EconomyBlockReason.InsufficientResources
                if worth and wanted and open and not option.running and not listed[id] then

@@ -34,7 +34,19 @@ namespace C3UI.Screens.Menu
 
         // Whether it holds the world's input: blocked, or showing something
         // (C3SessionUi.IsMenuInputBlocked).
-        internal bool HoldsInput => inputBlocked || controls?.childCount > 0;
+        // The treaty strip lies over the whole match and leaves the world its
+        // input: only its own box takes the pointer.
+        internal bool HoldsInput
+        {
+            get
+            {
+                if (inputBlocked) return true;
+                if (controls == null) return false;
+                for (int index = 0; index < controls.childCount; index++)
+                    if (controls[index] is not C3TreatyStrip) return true;
+                return false;
+            }
+        }
 
         public C3ControlsRoot Initialize(C3Session session, UIDocument target, string gameRoot)
         {

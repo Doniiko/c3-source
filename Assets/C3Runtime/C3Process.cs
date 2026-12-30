@@ -219,6 +219,7 @@ namespace C3Runtime
 #endif
                 );
             C3Net.C3GnsLink.Configure(config);
+            C3ProcessPriority.Raise();
             return process;
         }
 
@@ -339,6 +340,9 @@ namespace C3Runtime
         // The one trackpad's force clicks, and whether its gestures are on.
         public C3Terrain.C3Trackpad Trackpad { get; }
 
+        // Where the one mouse was as its buttons went down and up.
+        public C3Terrain.C3MouseEdges MouseEdges { get; } = new();
+
         // The one hardware cursor and which cursor set shows on it.
         internal C3Presentation.C3HardwareCursor Cursor => Presentation.Cursor;
 
@@ -458,6 +462,7 @@ namespace C3Runtime
             SignInThumbnails.Clear();
             // The reverse of Create's build order.
             ObjectResources.Release();
+            MouseEdges.Dispose();
             Trackpad.Dispose();
             presentation?.Dispose();
         }

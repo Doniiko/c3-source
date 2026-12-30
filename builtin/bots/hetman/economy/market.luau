@@ -71,6 +71,30 @@ local FOOD_KEPT = 2500
 local BANK = 4500
 local BANK_SHARE = 0.5
 local WANTED: { [C3ResourceKind]: number } = { [Resource.Gold] = 6000, [Resource.Iron] = 3000 }
+-- What the town keeps of its building materials while they pay for the
+-- century's advance.
+local ADVANCE_KEPT: { [C3ResourceKind]: number } =
+   { [Resource.Wood] = 2500, [Resource.Stone] = 1500 }
+-- A trade is paid in full at the rate it finds, and only then the rate
+-- falls: what lies over is sold rarely, all at once, and only at a rate
+-- this near the first. The materials keep this much in stock, and the
+-- gold and iron wanted grow by this share of what the bank is worth.
+local BULK_FLOOR = 0.92
+local BULK_MINUTE = 7
+local BULK_KEPT: { [C3ResourceKind]: number } =
+   { [Resource.Food] = 6000, [Resource.Wood] = 7000, [Resource.Stone] = 5000 }
+local BULK_LOT = 3000
+local MUSTER_GOLD = 30000
+local MUSTER_KEPT = {
+   [Resource.Food] = 3500,
+   [Resource.Wood] = 3500,
+   [Resource.Stone] = 1500,
+}
+local MUSTER_LOT = 1000
+local MUSTER_FLOOR = 0.8
+local MUSTER_SECONDS = 420
+local BULK_WANTED: { [C3ResourceKind]: number } =
+   { [Resource.Gold] = 9000, [Resource.Iron] = 3500, [Resource.Coal] = 2500 }
 -- The kinds by name, for the report of a trade.
 local NAME = {
    [Resource.Food] = "food",
@@ -80,6 +104,16 @@ local NAME = {
    [Resource.Iron] = "iron",
    [Resource.Coal] = "coal",
 }
+
+-- Over this much food in stock there is more than the town ever eats: the
+-- more of it, the lower the rate it is sold at and the more gold is kept
+-- for the army's upgrades; to this share of a rate and this much gold.
+local GLUT = 40000
+local GLUT_FLOOR = 0.35
+local GLUT_GOLD = 40000
+local function glut(): number
+   return math.max(1, (world.stock[Resource.Food] or 0) / GLUT)
+end
 
 local personality = require "@pkg/strategy/personality"
 local traded, supplied = -math.huge, -math.huge
@@ -120,11 +154,15 @@ end
 
 -- Whether selling one resource for another still gives the floor's share
 -- of what it gave at first.
-local function fair(sold: C3ResourceKind, bought: C3ResourceKind): boolean
+local function fair(sold: C3ResourceKind, bought: C3ResourceKind, floor: number?): boolean
    local s, b = (sold :: any) + 1, (bought :: any) + 1
    local was = (par_sell[s] or 0) / math.max(1e-9, par_buy[b] or 0)
    local now = (world.economy.sell[s] or 0) / math.max(1e-9, world.economy.buy[b] or 0)
-   return now >= was * PRICE_FLOOR
+   local least = floor or PRICE_FLOOR
+   if sold == Resource.Food then
+      least *= math.max(GLUT_FLOOR, 1 / glut())
+   end
+   return now >= was * least
 end
 
 local sold: { [C3ResourceKind]: number } = {}
@@ -246,6 +284,25 @@ function market.fund_gold(costs: { Cost }, times: number, floor: number, goal: s
    return fund(costs, times, floor, Resource.Gold, goal)
 end
 
+-- The gold the food the town has too much of would sell for, with a part
+-- left off, as the rate falls while it is sold. What it still needs for
+-- soldiers and buildings is no surplus: a bot that sold it for upgrades
+-- met the first war with fewer barracks and lost it.
+local SURPLUS_SHARE = 0.5
+local SURPLUS_FLOOR = 0.6
+local SURPLUS_FOOD = 20000
+function market.surplus_gold(): number
+   local price = world.economy.buy[(Resource.Gold :: any) + 1] or 0
+   if levels.market ~= "full" or not opened or price <= 0 or world.built(world.ROLE.market) == 0 then
+      return 0
+   end
+   local over = (plan.budget[Resource.Food] or 0) - SURPLUS_FOOD
+   if over <= 0 or not fair(Resource.Food, Resource.Gold, SURPLUS_FLOOR) then
+      return 0
+   end
+   return over * (world.economy.sell[(Resource.Food :: any) + 1] or 0) / price * SURPLUS_SHARE
+end
+
 -- A century advance can be short of both metals. Cover one gap per
 -- review without selling the gold needed for the advance or for wages.
 function market.fund_advance(costs: { Cost })
@@ -258,30 +315,48 @@ function market.fund_advance(costs: { Cost })
    then
       return
    end
-   local spare = (plan.budget[Resource.Gold] or 0)
+   -- What each stock has over the price and what the town keeps of it.
+   local spare: { [C3ResourceKind]: number } = {}
+   for kind, kept in ADVANCE_KEPT do
+      spare[kind] = (plan.budget[kind] or 0) - kept
+   end
+   spare[Resource.Gold] = (plan.budget[Resource.Gold] or 0)
       - math.max(GOLD_KEPT, opening.plan.mercenary_gold)
-   local wanted: C3ResourceKind?, value = nil, 0
+   local gaps: { [C3ResourceKind]: number } = {}
    for _, cost in costs do
-      if cost.kind == Resource.Gold then
-         spare -= cost.amount
-      elseif cost.kind == Resource.Iron or cost.kind == Resource.Coal then
-         local gap = cost.amount
-            - (plan.budget[cost.kind] or 0)
-            - treasury.forecast(cost.kind, levels.trade_seconds)
-         local price = gap * (world.economy.buy[(cost.kind :: any) + 1] or 0)
-         if price > value and fair(Resource.Gold, cost.kind) then
-            wanted, value = cost.kind, price
+      if spare[cost.kind] then
+         spare[cost.kind] -= cost.amount
+      end
+      local gap = cost.amount
+         - (plan.budget[cost.kind] or 0)
+         - treasury.forecast(cost.kind, levels.trade_seconds)
+      if gap > 0 then
+         gaps[cost.kind] = gap
+      end
+   end
+   -- The gap worth the most is bought with the stock that raises the
+   -- most: food the advance still lacks is worth its wood and stone.
+   local wanted: C3ResourceKind?, source: C3ResourceKind?, value, raised = nil, nil, 0, 0
+   for kind, gap in gaps do
+      local price = gap * (world.economy.buy[(kind :: any) + 1] or 0)
+      if price <= value then
+         continue
+      end
+      for from, over in spare do
+         local worth = over * (world.economy.sell[(from :: any) + 1] or 0)
+         if from ~= kind and over >= 1 and worth > raised and fair(from, kind) then
+            wanted, source, value, raised = kind, from, price, worth
          end
       end
    end
-   local rate = world.economy.sell[(Resource.Gold :: any) + 1] or 0
-   if not wanted or spare < 1 or rate <= 0 then
+   local rate = source and world.economy.sell[(source :: any) + 1] or 0
+   if not wanted or not source or rate <= 0 then
       return
    end
    local sales = {
       {
-         kind = Resource.Gold,
-         amount = math.min(math.floor(spare), math.ceil(value / rate * MARGIN)),
+         kind = source,
+         amount = math.min(math.floor(spare[source]), math.ceil(value / rate * MARGIN)),
       },
    }
    investment = { sales = sales, buy = wanted, goal = "century" }
@@ -298,6 +373,56 @@ function market.fund_building(costs: { Cost }, times: number, floor: number, goa
       end
    end
    return market.fund_gold(costs, times, floor, goal)
+end
+
+-- A town without a centre buys what its next one lacks with whatever the
+-- stock holds: no floor, price or review holds a trade back, for nothing
+-- else it could spend on can be built or trained before the centre stands.
+local REFOUND_SECONDS = 4
+local REFOUND_FOOD = 500
+local refounded = -math.huge
+function market.refound(costs: { Cost })
+   local host = world.standing(world.ROLE.market)[1]
+   if host == nil or world.seconds - refounded < REFOUND_SECONDS then
+      return
+   end
+   local need: { [C3ResourceKind]: number } = { [Resource.Food] = REFOUND_FOOD }
+   for _, cost in costs do
+      need[cost.kind] = (need[cost.kind] or 0) + cost.amount
+   end
+   for _, cost in costs do
+      local missing = cost.amount - (world.stock[cost.kind] or 0)
+      local buy = world.economy.buy[(cost.kind :: any) + 1] or 0
+      if missing <= 0 or buy <= 0 then
+         continue
+      end
+      local best: C3ResourceKind?, worth, spare = nil, 0, 0
+      for kind, amount in world.stock do
+         local over = amount - (need[kind] or 0)
+         local value = over * (world.economy.sell[(kind :: any) + 1] or 0)
+         if kind ~= cost.kind and over >= 1 and value > worth then
+            best, worth, spare = kind, value, over
+         end
+      end
+      if best then
+         local rate = world.economy.sell[(best :: any) + 1] or 0
+         local amount = math.floor(math.min(spare, math.ceil(missing * buy / rate * MARGIN)))
+         refounded = world.seconds
+         c3.command.market_trade {
+            market_id = host.id,
+            sell = best,
+            buy = cost.kind,
+            amount = amount,
+         }
+         c3.report("trade", {
+            sell = NAME[best],
+            buy = NAME[cost.kind],
+            amount = amount,
+            goal = "refound",
+         })
+         return
+      end
+   end
 end
 
 local function supply_front(host: number, food: number): boolean
@@ -410,6 +535,61 @@ local function open_market(host: number)
          end
       end
    end
+end
+
+-- The last minutes of a peace that ends in a muster, when every coin is a
+-- soldier at once.
+local function mustering(): boolean
+   local calm = opening.peace_minutes * 60 - world.seconds
+   return opening.muster and calm > 0 and calm <= MUSTER_SECONDS
+end
+
+local function bulk_wanted(kind: C3ResourceKind): number
+   if kind ~= Resource.Gold then
+      return BULK_WANTED[kind]
+   end
+   return if mustering() then MUSTER_GOLD else math.min(GLUT_GOLD, BULK_WANTED[kind] * glut())
+end
+
+-- The stock whose surplus raises the most is sold whole for the metal the
+-- town has least of against what it wants.
+local function sell_bulk(host: number, spent: { [C3ResourceKind]: number }): boolean
+   local wanted: C3ResourceKind?, least = nil, 1
+   for kind in BULK_WANTED do
+      local level = bulk_wanted(kind)
+      local have = (world.stock[kind] or 0) / level
+      if not spent[kind] and have < least then
+         wanted, least = kind, have
+      end
+   end
+   if not wanted then
+      return false
+   end
+   local best: C3ResourceKind?, most, amount = nil, 0, 0
+   local hurry = mustering()
+   for kind, usual in BULK_KEPT do
+      local kept = if hurry then MUSTER_KEPT[kind] or usual else usual
+      if
+         spent[kind]
+         or plan.lacking[kind]
+         or not fair(kind, wanted, if hurry then MUSTER_FLOOR else BULK_FLOOR)
+      then
+         continue
+      end
+      local over = math.min(plan.budget[kind] or 0, -treasury.shortfall(kind, 30)) - kept
+      local worth = over * (world.economy.sell[(kind :: any) + 1] or 0)
+      if over >= (if hurry then MUSTER_LOT else BULK_LOT) and worth > most then
+         best, most, amount = kind, worth, over
+      end
+   end
+   if not best then
+      return false
+   end
+   -- No more than fills the want one and a half times over.
+   local short = (bulk_wanted(wanted) * 1.5 - (world.stock[wanted] or 0))
+      * (world.economy.buy[(wanted :: any) + 1] or 0)
+   local rate = world.economy.sell[(best :: any) + 1] or 0
+   return trade(host, best, wanted, math.min(amount, short / math.max(1e-9, rate)), "bulk") > 0
 end
 
 function market.think()
@@ -560,6 +740,9 @@ function market.think()
       end
    end
    if levels.market ~= "full" then
+      return
+   end
+   if world.minutes >= BULK_MINUTE and sell_bulk(host.id, spent) then
       return
    end
    local over = (plan.budget[Resource.Food] or 0) - (spent[Resource.Food] or 0) - BANK

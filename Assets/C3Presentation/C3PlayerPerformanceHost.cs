@@ -138,6 +138,8 @@ namespace C3Presentation
                     : previousSettings;
                 if (options.RenderScaleSpecified)
                     settings.RenderScalePercent = options.RenderScalePercent;
+                // A measurement compares frames of one size.
+                settings.AdaptiveResolution = false;
                 options.RenderScalePercent = settings.RenderScalePercent;
                 settingsOverride = process.Settings.OverrideInMemory(settings, notifyChanges: true);
                 process.Graphics.ApplyCurrent();
@@ -773,7 +775,9 @@ namespace C3Presentation
             }
 
             shutdown?.Cancel();
-            return false;
+            // A teardown with nothing to wait for has run inside Cancel, where
+            // its own Quit is lost to the quit under way: let this one through.
+            return teardownComplete;
         }
 
         private void DomainUnload(object sender, EventArgs eventArgs)

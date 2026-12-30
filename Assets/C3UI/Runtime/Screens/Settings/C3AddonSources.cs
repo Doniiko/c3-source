@@ -212,7 +212,7 @@ namespace C3UI.Screens.Settings
         }
 
         public IReadOnlyList<string> TurnsOffWith(string id) => shown.Find(id) is { } addon
-            ? shown.Dependents(draft, addon).Select(other => other.Name).ToArray()
+            ? shown.Dependents(draft, addon).Select(other => text.AddonName(other.Id, other.Name)).ToArray()
             : Array.Empty<string>();
 
         public void Choose(string id, string version) => draft.SetAddonVersion(id, version);
@@ -378,14 +378,14 @@ namespace C3UI.Screens.Settings
                             row.On = false;
                         }
                         else if (needed.Where(id => InRoom(id) is not { } offered || !Shown(offered))
-                                     .Select(id => addons.Find(id)!.Name).ToArray() is { Length: > 0 } unavailable)
+                                     .Select(id => text.AddonName(id, addons.Find(id)!.Name)).ToArray() is { Length: > 0 } unavailable)
                         {
                             why = string.Format(text.Key("ui.addons.requires_in_room", "Requires addons unavailable in this room: {0}"),
                                 string.Join(", ", unavailable));
                             row.On = false;
                         }
                         else if (held.Where(other => other.Manifest.Adapts == null && local.IsOn(other.Id) &&
-                                     Requires(other.Id, row.Id)).Select(other => other.Name).ToArray() is { Length: > 0 } requiring)
+                                     Requires(other.Id, row.Id)).Select(other => text.AddonName(other.Id, other.Name)).ToArray() is { Length: > 0 } requiring)
                             why = string.Format(text.Key("ui.addons.turn_off_dependents", "Turning this off also turns off: {0}"),
                                 string.Join(", ", requiring));
                         else if (!row.On && needed.Any(id => !local.IsOn(id)))

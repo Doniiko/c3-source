@@ -9,6 +9,7 @@ local texts: { [string]: { [string]: string } } = ...
 local LABELS: { [string]: { string } } = {
    en = { "Giant 8x", "Colossal 16x", "Titanic 32x" },
    cs = { "Gigantická 8x", "Kolosální 16x", "Titánská 32x" },
+   ru = { "Гигантский 8x", "Колоссальный 16x", "Титанический 32x" },
    pl = { "Gigantyczna 8x", "Kolosalna 16x", "Tytaniczna 32x" },
    tu = { "Dev 8x", "Muazzam 16x", "Titanik 32x" },
    uk = { "Гігантський 8x", "Колосальний 16x", "Титанічний 32x" },

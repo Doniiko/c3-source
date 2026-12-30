@@ -6,11 +6,11 @@
          xmlns:menu="C3UI.Screens.Menu">
     <ui:Style src="C3Menu.uss" />
     <c3:C3Image name="background" class="c3-main-menu-background"
-                 source="hud-material://progressbar3" background-size="Stretch" background-position="0.5,0.5" />
+                 background-size="Cover" background-position="0.5,0.5" />
     <ui:VisualElement name="shade" class="c3-main-menu-shade" picking-mode="Ignore" />
     <!-- Campaign, Custom Game or Load Game, beside the sidebar. -->
     <ui:VisualElement name="workspace" picking-mode="Ignore" />
-    <!-- Centred until one of them opens beside it. The button stack centres
+    <!-- At the right edge, whether or not one of them is open. The button stack centres
          between the remake mark and the panel bottom, at least the screen
          spacing away from each. -->
     <menu:C3Sidebar name="sidebar">
@@ -41,7 +41,7 @@
         </c3:C3Flex>
     </menu:C3Sidebar>
     <!-- While a remembered match can be rejoined: a 428px paper 40px from the
-         top right corner, at the menu's scale. Title, then the description,
+         top left corner, at the menu's scale. Title, then the description,
          the match line and the actions, 4px apart. -->
     <c3:C3Paper name="rejoin" class="c3-main-menu-rejoin" design-size="428,0" style="display: none;">
         <c3:C3Flex name="rejoin-content" gap="Tight" padding="Inset">
@@ -53,6 +53,7 @@
                     <c3:C3Button name="stop-server" caption="@ui.rejoin.stop_server" size="Small" style="display: none;" />
                     <c3:C3Button name="abandon" caption="@ui.rejoin.abandon" size="Small" />
                     <c3:C3Button name="rejoin-button" caption="@ui.rejoin.rejoin" size="Small" />
+                    <c3:C3Button name="handover" caption="@ui.handover.continue" size="Small" style="display: none;" />
                 </c3:C3Flex>
             </c3:C3Flex>
         </c3:C3Flex>

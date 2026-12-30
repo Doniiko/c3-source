@@ -386,7 +386,7 @@ namespace C3World
             {
                 if (rule.Key == key && rule.ChangesOnContinue &&
                     (allowCheatsRule || key != "cheats") &&
-                    key is not ("helpers" or "game-speed" or "adjustable-speed" or "start-paused"))
+                    key is not ("helpers" or "game-speed" or "adjustable-speed" or "auto-speed" or "auto-speed-floor" or "start-paused"))
                     return rule;
             }
             return null;

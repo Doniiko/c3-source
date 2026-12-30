@@ -12,15 +12,22 @@ namespace C3UI.Scripting
     public static class C3UiData
     {
         [C3Runtime.C3ProcessShared("an attached property of each element")]
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<VisualElement, string> Values = new();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<VisualElement, Entry> Values = new();
+
+        // The entry stays and its value changes: removing and adding a key
+        // over and over made Mono's table refuse it as already in the list.
+        private sealed class Entry
+        {
+            public string? Value;
+        }
 
         internal static void Set(VisualElement element, string? value)
         {
-            Values.Remove(element);
-            if (value != null) Values.Add(element, value);
+            if (Values.TryGetValue(element, out Entry? entry)) entry.Value = value;
+            else if (value != null) Values.Add(element, new Entry { Value = value });
         }
 
-        public static string? Of(VisualElement element) => Values.TryGetValue(element, out string? value) ? value : null;
+        public static string? Of(VisualElement element) => Values.TryGetValue(element, out Entry? entry) ? entry.Value : null;
     }
 
     // What a box that raises "cell" does with a press, for a test or a

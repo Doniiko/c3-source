@@ -18,6 +18,7 @@ local opening = require "@pkg/opening"
 local claims = require "@pkg/economy/claims"
 local workers = require "@pkg/economy/workers"
 local market = require "@pkg/economy/market"
+local treasury = require "@pkg/economy/treasury"
 local intel = require "@pkg/war/intel"
 local picture = require "@pkg/war/picture"
 local scars = require "@pkg/war/scars"
@@ -48,6 +49,14 @@ local HOUSING_ROOM = 20
 local HOUSING_SHARE = 0.15
 local HOUSES_AT_ONCE = 4
 local APPEAR_SECONDS = 40
+-- A site's room counts as coming only when it stands within so many
+-- seconds: a barracks of the 18th century takes eight minutes, and a town
+-- that waited for its room trained nobody meanwhile.
+local COMING_SECONDS = 60
+-- Where the stock pays for more than can be spent, so many houses at once.
+local RICH_HOUSES = 7
+-- A site that never appears so many times running is the role's failure.
+local LOST_SITES = 2
 -- A site other than a town centre gets a hand for so many seconds of its
 -- building time, between the least and the most: an academy that six hands
 -- build keeps the diplomatic centre waiting.
@@ -86,6 +95,14 @@ local LINE_FOOD = 450
 local SPOT_REACH = 48
 local MATURE_WORKFORCE_SHARE = 0.8
 local EXPANSION_REACH = 32
+-- While an army is gathered for the end of the peace a storehouse, whose
+-- price climbs by half with each, is no dearer than this in wood.
+local MUSTER_STORE = 400
+-- The room the houses keep free while the hired foot comes in, and the
+-- houses built at once for it.
+local MUSTER_ROOM = 140
+local MUSTER_HOUSES = 7
+local MUSTER_SECONDS = 420
 local EXPANSION_ROLES = { ROLE.barracks18, ROLE.barracks, ROLE.stable, ROLE.diplomacy, ROLE.depot }
 local SPOT_FAR = 96
 local SPOTS = 16
@@ -108,6 +125,10 @@ local MILL_CLEARANCE_COST = 30
 -- fields are worked by the peasants a raid killed there.
 local MILL_SCARRED_COST = 100
 local SPOTS_BY_MILLS = 48
+-- Points asked for while the town keeps inside its wall, and what a mill
+-- outside it costs beside one inside.
+local SPOTS_BY_WALL = 64
+local MILL_OUTSIDE_COST = 1
 -- A wood or stone crew carries to the nearest storehouse or town centre.
 -- Group neighbouring patches into a single delivery site.
 local STORE_REACH = 18
@@ -134,6 +155,8 @@ type Project = {
 
 local retry_at: { [string]: number } = {}
 local project: Project?
+-- Sites of a role asked for one after another that never appeared.
+local lost: { [number]: number } = {}
 -- What this think chose to place, until build.place places it.
 local wanted_now: {
    role: number,
@@ -173,7 +196,10 @@ function build.survey()
    settlements.survey(cooling)
 end
 
--- In peace claim the frontier first, before the other town reaches it.
+-- In peace claim the frontier first, before the other town reaches it: but
+-- not a deposit on the very border. Its workers and their guards stepped
+-- over it all peace long, and both armies bled there.
+local PEACE_MINE_ROOM = 8
 local function deposit(role: number, mature: boolean): claims.Claim?
    if not mature and world.count(role) >= MINES_MOST[role] then
       return nil
@@ -185,7 +211,11 @@ local function deposit(role: number, mature: boolean): claims.Claim?
       if world.economy.peace and not claims.frontier(ore) then
          span += claims.REACH
       end
-      if span < nearest and not cooling(ore) then
+      if
+         span < nearest
+         and not cooling(ore)
+         and (not world.economy.peace or world.own_side(ore, PEACE_MINE_ROOM))
+      then
          best, nearest = ore, span
       end
    end
@@ -205,6 +235,12 @@ local function hands_of(fact: world.Fact?): number
    end
    if fact.ai_role == ROLE.barracks18 then
       -- A developed town can finish this long project without tying up its whole workforce.
+      -- While peace holds many hands raise it at once: the work is the same,
+      -- and the new century's soldiers are drilled before the war begins. A
+      -- dozen hands took to the second minute of the war.
+      if world.economy.peace then
+         return math.clamp(math.floor(#world.peasants * 0.4), MOST_HANDS, 40)
+      end
       return math.clamp(math.floor(#world.peasants * 0.15), MOST_HANDS, 30)
    end
    -- These prerequisites set the first hiring time in a no-peace opening.
@@ -279,6 +315,31 @@ end
 
 -- Keep room for the recruits that can arrive while the builders raise a
 -- house. A large old army occupies housing but does not recruit faster.
+-- Whether the hired foot of the end of the peace is coming in, or about to.
+function build.gathering(): boolean
+   local calm = opening.peace_minutes * 60 - world.seconds
+   return opening.muster and calm > -60 and calm <= MUSTER_SECONDS
+end
+
+-- How fast a site rises, by what it was when it was first looked at.
+type Rise = { at: number, progress: number }
+local rises: { [number]: Rise } = {}
+
+-- The seconds until a site stands: by its rise so far, or by its building
+-- time and the hands on it before it has risen.
+local function stands_in(site: Entity, fact: world.Fact): number
+   local rise = rises[site.id]
+   if rise == nil then
+      rise = { at = world.seconds, progress = site.progress }
+      rises[site.id] = rise
+   end
+   local passed, risen = world.seconds - rise.at, site.progress - rise.progress
+   if passed >= 4 and risen > 0 then
+      return (1 - site.progress) * passed / risen
+   end
+   return (1 - math.max(0, site.progress)) * fact.build_seconds
+end
+
 local function housing_room(mature: boolean): number
    local room = HOUSING_ROOM + world.economy.population * HOUSING_SHARE
    local house = world.fact_of(world.of_role[ROLE.house])
@@ -308,7 +369,17 @@ local function housing_room(mature: boolean): number
       end
       room = math.min(room, HOUSING_ROOM + math.ceil(recruits))
    end
+   if build.gathering() then
+      room = math.max(room, MUSTER_ROOM)
+   end
    return math.min(room, opening.limit - world.economy.population)
+end
+
+local function houses_at_once(): number
+   if build.gathering() then
+      return MUSTER_HOUSES
+   end
+   return if levels.late_share > 0 and opening.name == "millions" then RICH_HOUSES else HOUSES_AT_ONCE
 end
 
 local function wanted(
@@ -337,14 +408,16 @@ local function wanted(
       if mature or role ~= ROLE.house then
          for _, site in sites do
             local fact = world.fact(site)
-            coming += if fact then fact.housing else 0
+            if fact and fact.housing > 0 and (levels.late_share == 0 or stands_in(site, fact) <= COMING_SECONDS) then
+               coming += fact.housing
+            end
          end
       end
    end
    if
       world.economy.housing + coming - world.economy.population < room
       and world.built(ROLE.center) > 0
-      and #world.unfinished(ROLE.house) < HOUSES_AT_ONCE
+      and #world.unfinished(ROLE.house) < houses_at_once()
    then
       roles[#roles + 1] = ROLE.house
    end
@@ -380,8 +453,13 @@ local function wanted(
       roles[#roles + 1] = ROLE.depot
    end
    survey_stores()
+   local store = world.fact_of(world.of_role[ROLE.store])
+   local store_price = if store and store.base_costs[1]
+      then store.base_costs[1].amount * (store.growth / 100) ^ world.count(ROLE.store)
+      else 0
    if
       store_district
+      and (not opening.muster or not world.economy.peace or store_price <= MUSTER_STORE)
       and #world.unfinished(ROLE.store) == 0
       and not table.find(roles, ROLE.store)
    then
@@ -599,7 +677,7 @@ local function find_mill_spot(
             local to = points:position(index)
             local point = { x = to.x, z = to.z }
             local key = point.x .. "," .. point.z
-            if cooling(point) or found[key] then
+            if cooling(point) or found[key] or not world.in_wall_room(point, true) then
                continue
             end
             local to_cell = mill_cell(to.x, to.z)
@@ -621,6 +699,7 @@ local function find_mill_spot(
                + (1 - share) * MILL_CLEARANCE_COST
                + world.distance(point, center) / reach
                + (if scars.scarred(point) then MILL_SCARRED_COST else 0)
+               + (if world.in_wall_room(point) then 0 else MILL_OUTSIDE_COST)
             candidates[#candidates + 1] = {
                point = point,
                from = from,
@@ -681,7 +760,7 @@ local function spot(definition: string?, role: number, held: boolean): Point?
    if role == ROLE.port then
       return ports.site(placed, cooling)
    end
-   local function first(filter: BuildPointFilter, kept: { Point }): Point?
+   local function first(filter: BuildPointFilter, kept: { Point }, beyond: boolean?): Point?
       local scarred: Point? = nil
       local asked = filter
       -- When every point of a page that fits lies on scars, the next ones
@@ -694,7 +773,7 @@ local function spot(definition: string?, role: number, held: boolean): Point?
             local point = { x = at.x, z = at.z }
             furthest =
                math.max(furthest, math.sqrt((at.x - asked.at.x) ^ 2 + (at.z - asked.at.z) ^ 2))
-            local free = not cooling(point)
+            local free = not cooling(point) and world.in_wall_room(point, beyond)
             for _, mill in kept do
                free = free and world.distance(point, mill) > MILL_GROUND
             end
@@ -760,6 +839,19 @@ local function spot(definition: string?, role: number, held: boolean): Point?
       scarred = point
    end
    local landmass = if held then world.landmass(world.home) else nil
+   -- Inside the wall while there is room.
+   if world.wall_room then
+      local point = first({
+         definition = placed,
+         at = home,
+         max_radius = SPOT_REACH,
+         landmass = landmass,
+         limit = SPOTS_BY_WALL,
+      }, mills)
+      if point then
+         return point
+      end
+   end
    for _, ring in { { 0, SPOT_REACH }, { SPOT_REACH, SPOT_FAR } } do
       if held and ring[1] > 0 then
          break
@@ -770,8 +862,11 @@ local function spot(definition: string?, role: number, held: boolean): Point?
          min_radius = ring[1],
          max_radius = ring[2],
          landmass = landmass,
-         limit = if #mills > 0 then SPOTS_BY_MILLS else SPOTS,
-      }, mills)
+         limit = if world.wall_room
+            then SPOTS_BY_WALL
+            elseif #mills > 0 then SPOTS_BY_MILLS
+            else SPOTS,
+      }, mills, true)
       if point and not scars.scarred(point) then
          return point
       end
@@ -863,6 +958,15 @@ local function total(chosen: ObjectOption?, waiting: ObjectOption?): number
    return sum
 end
 
+-- A level that plays its economy to the full opens more lines as soon as
+-- the first ones are all busy and the stock pays for them: food and wood
+-- that lie from the tenth minute on are an army that is not there when
+-- the peace ends.
+local EXPANDS_MINUTE = 6
+function build.expands(): boolean
+   return levels.late_share > 0 and world.minutes >= EXPANDS_MINUTE
+end
+
 function build.mature_economy(): boolean
    return #world.peasants + world.miners >= levels.peasants * MATURE_WORKFORCE_SHARE
       and world.built(ROLE.center) >= 2
@@ -930,6 +1034,40 @@ local function expansion(by_role: { [number]: ObjectOption }): number?
    return best
 end
 
+-- The town centre a peasant can build, for what comes before all else once
+-- the last one is lost.
+local function centre_offer(): ObjectOption?
+   local builder = world.peasants[1]
+   local menu = builder and c3.own.menu(builder.id, true)
+   if menu then
+      for _, entry in menu.options do
+         if entry and entry.definition and world.role_of(entry.definition) == ROLE.center then
+            return entry
+         end
+      end
+   end
+   return nil
+end
+
+-- What a first centre costs, for the treasury to keep.
+function build.insure()
+   if next(treasury.insurance) then
+      return
+   end
+   local fact = world.fact_of(world.of_role[ROLE.center])
+   for _, cost in if fact then fact.base_costs else {} do
+      treasury.insurance[cost.kind] = cost.amount
+   end
+end
+
+function build.refound()
+   treasury.release()
+   local offer = centre_offer()
+   if offer then
+      market.refound(offer.costs)
+   end
+end
+
 function build.think(another_depot: boolean?)
    for at, till in retry_at do
       if world.seconds >= till then
@@ -947,10 +1085,23 @@ function build.think(another_depot: boolean?)
          end
          failed[placed.wanted] = world.seconds
       end
-      if rejected or world.seconds - placed.at > APPEAR_SECONDS then
+      local late = not rejected and world.seconds - placed.at > APPEAR_SECONDS
+      if late and world.count(placed.role) <= placed.had then
+         -- Nobody got there: the same place asked for again only holds up
+         -- everything else the town builds.
+         retry_at[placed.x .. "," .. placed.z] = world.seconds + SITE_RETRY_SECONDS
+         lost[placed.wanted] = (lost[placed.wanted] or 0) + 1
+         if lost[placed.wanted] >= LOST_SITES then
+            lost[placed.wanted] = 0
+            failed[placed.wanted] = world.seconds + SITE_RETRY_SECONDS
+            c3.report("site-lost", { role = placed.role, x = placed.x, z = placed.z })
+         end
+      end
+      if rejected or late then
          units.release_all "build:new"
          project = nil
       elseif world.count(placed.role) > placed.had then
+         lost[placed.wanted] = 0
          -- The site is there: the crew that placed it is its own from here
          -- on, and builds it to the end. Freed instead, the builders were
          -- the nearest free hands to the next site and left this one.
@@ -1146,7 +1297,7 @@ function build.think(another_depot: boolean?)
          end
       end
    end
-   local extra = if mature and placing then expansion(by_role) else nil
+   local extra = if (mature or build.expands()) and placing then expansion(by_role) else nil
    if extra then
       local at = table.find(roles, extra)
       if at then

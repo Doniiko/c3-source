@@ -253,7 +253,7 @@ namespace C3Presentation
                 return;
             }
 
-            Screen.ShowConnectionError(text.Key("ui.multiplayer.offline", "Online play is unavailable:") + " " + reason);
+            Screen.ShowConnectionError(text.Key("ui.multiplayer.offline", "Online play is unavailable:") + " " + text.Refusal(reason));
         }
 
         private async Task ShowThumbnailAsync(Uri url)
@@ -324,7 +324,7 @@ namespace C3Presentation
             {
                 if (signingIn != cancellation) return;
                 StopSigningIn();
-                Screen.ShowConnectionError(exception.Message);
+                Screen.ShowConnectionError(text.Refusal(exception.Message));
             }
             catch (Exception exception) when (exception is C3SignInRequiredException or HttpRequestException
                                                   or OperationCanceledException or C3CoordinatorAuthResponseException

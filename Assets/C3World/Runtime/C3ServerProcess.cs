@@ -15,8 +15,6 @@ using System.Threading.Tasks;
 using C3Runtime;
 using C3Net;
 using Debug = UnityEngine.Debug;
-using LogOption = UnityEngine.LogOption;
-using LogType = UnityEngine.LogType;
 
 namespace C3World
 {
@@ -614,7 +612,7 @@ namespace C3World
                 }
             }
 
-            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "{0}{1}", prefix, line);
+            C3Runtime.C3PlainLog.Write("{0}{1}", prefix, line);
         }
 
         // A child that exited before it was ready: why, with its whole

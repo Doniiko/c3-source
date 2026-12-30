@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using C3Objects;
 using C3World;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -419,8 +421,18 @@ namespace C3Gameplay
             ulong tick = SystemAPI.GetSingleton<C3SimulationClock>().Tick;
             int damage = C3BuildingSlowDeath.DrainDamage(
                 drainIntervalSeconds, catalog.Blob.Value.Death);
-            using NativeArray<Entity> entities = buildings.ToEntityArray(
-                Allocator.Temp);
+            buildings.CompleteDependency();
+            using var entities = new NativeList<Entity>(buildings.CalculateEntityCount(), Allocator.TempJob);
+            new CollectBurning
+            {
+                Entities = GetEntityTypeHandle(),
+                Construction = GetComponentTypeHandle<C3ConstructionSite>(true),
+                Life = GetComponentTypeHandle<C3LifeState>(true),
+                Definitions = GetComponentTypeHandle<C3NationUnitIndex>(true),
+                Health = GetComponentTypeHandle<C3Health>(true),
+                Catalog = catalog.Blob,
+                Result = entities
+            }.Run(buildings);
             foreach (Entity entity in entities)
             {
                 if (EntityManager.GetComponentData<C3ConstructionSite>(entity)
@@ -466,6 +478,40 @@ namespace C3Gameplay
 
                 EntityManager.GetBuffer<C3HealthRequest>(entity).Add(
                     new C3HealthRequest { DeltaHitPoints = -damage });
+            }
+        }
+
+        // The buildings that drain, in query order: few of a town burn.
+        [BurstCompile]
+        private struct CollectBurning : IJobChunk
+        {
+            [ReadOnly] public EntityTypeHandle Entities;
+            [ReadOnly] public ComponentTypeHandle<C3ConstructionSite> Construction;
+            [ReadOnly] public ComponentTypeHandle<C3LifeState> Life;
+            [ReadOnly] public ComponentTypeHandle<C3NationUnitIndex> Definitions;
+            [ReadOnly] public ComponentTypeHandle<C3Health> Health;
+            [ReadOnly] public BlobAssetReference<C3NationUnitCatalogBlob> Catalog;
+            public NativeList<Entity> Result;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex,
+                bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                NativeArray<Entity> entities = chunk.GetNativeArray(Entities);
+                NativeArray<C3ConstructionSite> construction = chunk.GetNativeArray(ref Construction);
+                NativeArray<C3LifeState> life = chunk.GetNativeArray(ref Life);
+                NativeArray<C3NationUnitIndex> definitions = chunk.GetNativeArray(ref Definitions);
+                NativeArray<C3Health> health = chunk.GetNativeArray(ref Health);
+                ref C3NationUnitCatalogBlob catalog = ref Catalog.Value;
+                var enumerator = new ChunkEntityEnumerator(useEnabledMask, chunkEnabledMask, chunk.Count);
+                while (enumerator.NextEntityIndex(out int index))
+                {
+                    uint definition = definitions[index].Value;
+                    if (construction[index].Status == C3ConstructionStatus.Complete && life[index].IsAlive &&
+                        definition != 0 && definition < (uint)catalog.NationUnits.Length &&
+                        C3BuildingSlowDeath.IsActive(catalog.DefinitionAt((int)definition).SlowDeath,
+                            health[index].CurrentHitPoints, catalog.Death))
+                        Result.AddNoResize(entities[index]);
+                }
             }
         }
     }

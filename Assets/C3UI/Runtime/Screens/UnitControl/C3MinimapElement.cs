@@ -148,10 +148,11 @@ namespace C3UI.Screens.UnitControl
         private IVisualElementScheduledItem? pinchPoll;
 
         // The wheel over surface zooms this minimap and a middle drag pans
-        // it, while the minimap zoom setting is on.
-        public void ZoomFrom(VisualElement surface)
+        // it, while the minimap zoom setting is on, or always.
+        public void ZoomFrom(VisualElement surface, bool always = false)
         {
             this.surface = surface;
+            alwaysZoomable = always;
             surface.RegisterCallback<WheelEvent>(OnWheel);
             surface.RegisterCallback<PointerDownEvent>(OnPanDown);
             surface.RegisterCallback<PointerMoveEvent>(OnPanMove);
@@ -185,7 +186,8 @@ namespace C3UI.Screens.UnitControl
             Show(new Rect(0f, 0f, 1f, 1f), fadeShadows: true);
         }
 
-        private bool Zoomable => process?.Settings.Effective.MinimapZoom ?? true;
+        private bool Zoomable => alwaysZoomable || (process?.Settings.Effective.MinimapWheelZoom ?? true);
+        private bool alwaysZoomable;
 
         // A panel point as a share of the minimap, from its left and bottom edge.
         public Vector2 Fraction(Vector2 point)
@@ -196,9 +198,8 @@ namespace C3UI.Screens.UnitControl
                 1f - Mathf.InverseLerp(bounds.yMin, bounds.yMax, point.y));
         }
 
-        // The world's camera never takes the wheel over the minimap, which
-        // is interface to its pointer gate; with zoom off a screen around
-        // the minimap may scroll with it. A mouse wheel zooms in steps; a
+        // With zoom on, the world's camera never takes the wheel over the
+        // minimap; with it off the camera does (UnitControlPresenter.IsCameraPointer). A mouse wheel zooms in steps; a
         // touchpad's two-finger move pans and its pinch, Ctrl+wheel on
         // Windows, zooms as far as the fingers spread.
         private void OnWheel(WheelEvent evt)

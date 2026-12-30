@@ -125,11 +125,17 @@ namespace C3World
                 Ready(peer, new C3SaveReady(C3SaveReadyStatus.Refused, request: message.Request));
                 return;
             }
-            C3SaveKind kind = !message.Replay && players.MaySaveMatch(peer) ? C3SaveKind.Save : C3SaveKind.Copy;
+            bool backup = message.Backup;
+            C3SaveKind kind = !message.Replay && !backup && players.MaySaveMatch(peer) ? C3SaveKind.Save : C3SaveKind.Copy;
             string name = message.Name;
             bool replay = message.Replay;
-            if (!offers.TryStart(peer, message.Request, token => recorder.ExportAsync(name, kind, replay, token)))
+            long asked = Stopwatch.GetTimestamp();
+            if (!offers.TryStart(peer, message.Request, token => recorder.ExportAsync(name, kind, replay, token, backup)))
                 Ready(peer, new C3SaveReady(C3SaveReadyStatus.Busy, request: message.Request));
+            else if (backup)
+                // The world is captured before ExportAsync returns: how long the match stood still for it.
+                Debug.Log(FormattableString.Invariant(
+                    $"C3 takes a backup of the match for peer {peer}: {(Stopwatch.GetTimestamp() - asked) * 1000.0 / Stopwatch.Frequency:0.0} ms."));
         }
 
         private void OnSaveWanted(int peer, in C3SaveWanted message)

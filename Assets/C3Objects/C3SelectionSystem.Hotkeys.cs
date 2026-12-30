@@ -40,6 +40,7 @@ namespace C3Objects
                     lastIdleShortcut = definition.Id;
                     lastIdleTap = now;
                 }
+                else if (definition.Id == "select:idleproducers") SelectNextIdleProducer(camera);
                 else SelectHotkey(definition.Id, camera);
                 return;
             }

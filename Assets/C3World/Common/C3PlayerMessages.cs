@@ -559,8 +559,8 @@ namespace C3World
     internal static class C3RosterCodec
     {
         public const int MaximumNameBytes = 64;
-        public const int MaximumCountries = 16;
-        public const int MaximumPlayers = 20;
+        public const int MaximumCountries = 25;
+        public const int MaximumPlayers = 29;
 
         public static void Marshal(C3RosterView roster, ref C3WireWriter writer)
         {

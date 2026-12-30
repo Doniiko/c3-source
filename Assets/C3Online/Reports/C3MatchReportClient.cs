@@ -54,6 +54,8 @@ namespace C3World
                 nickname = session.Roster.Players[self].Name;
                 PlayerSlotId slot = session.Roster.Players[self].Controls.Primary;
                 country = world.Blueprint.Participants.FirstOrDefault(item => item.SlotId == slot);
+                // The launcher's report takes the nickname and the match from here.
+                Debug.Log($"C3 online match: id={matchId:N} nickname=\"{nickname}\" country={country?.SlotId.Value ?? 0} players={session.Roster.Players.Count}");
                 report = new C3OnlineMatchReport(source, world.Blueprint, world.StartRules);
                 ulong tick = Tick();
                 started = destination.Send(matchId, report.Event(destination.Room, C3MatchReportKind.Started,
@@ -89,6 +91,7 @@ namespace C3World
         {
             if (started == null || finished) return;
             finished = true;
+            Debug.Log($"C3 online match over: id={matchId:N} {kind}, {reason}, result {Result()}");
             C3OnlineMatchReport.Try(() =>
             {
                 ulong tick = Tick();

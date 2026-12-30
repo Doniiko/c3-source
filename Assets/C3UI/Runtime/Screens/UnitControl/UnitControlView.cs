@@ -312,7 +312,7 @@ namespace C3UI.Screens.UnitControl
         {
             resourceIcons?.RemoveFromHierarchy();
             resourceIcons?.Dispose();
-            resourceIcons = new C3ResourceIconsElement(state, process.UiScale, assets);
+            resourceIcons = new C3ResourceIconsElement(state, process.UiScale, assets, Text);
             root.Insert(0, resourceIcons);
             ApplyHudVisibility();
         }
@@ -371,6 +371,10 @@ namespace C3UI.Screens.UnitControl
         // while focused.
         public bool IsWorldInputBlocked(Vector2 screenPosition) =>
             IsPointerOverInterface(screenPosition) || WorldPointerTaken?.Invoke(screenPosition) == true;
+
+        // Interface that leaves the wheel and the middle button to the camera.
+        public bool IsCameraPointer(Vector2 screenPosition) =>
+            !IsPointerInputBlocked && presenter?.IsCameraPointer(screenPosition) == true;
 
         // A menu, a modal or the interface under the point, without the tools over the world.
         public bool IsPointerOverInterface(Vector2 screenPosition) =>
@@ -778,6 +782,9 @@ namespace C3UI.Screens.UnitControl
         public void Notify(string text, C3World.C3NotificationKind kind, C3World.C3LogMessage message = C3World.C3LogMessage.None,
             ulong subjectEntityId = 0, C3UI.Controls.Hud.C3HudPlace? place = null) =>
             hud?.Notifications.Add(text, kind, message, subjectEntityId, place);
+
+        public void ShowSupplyLow(C3World.C3ResourceKind resource, bool low) =>
+            hud?.ResourcesPanel.SetLow(resource.ToString().ToLowerInvariant(), low);
 
         public void ShowMatchEnd(string? text) => hud?.Notifications.ShowMatchEnd(text);
 

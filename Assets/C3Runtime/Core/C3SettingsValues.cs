@@ -64,7 +64,7 @@ namespace C3Runtime
     {
         public const float MinimumInterfaceScale = 0.5f;
         public const float MaximumInterfaceScale = 3f;
-        public const int PlayerColors = 16;
+        public const int PlayerColors = 25;
         // The locale every text falls back to; the others are data.
         public const string DefaultLocale = C3VanillaLocales.English;
 
@@ -85,8 +85,14 @@ namespace C3Runtime
         public bool ScreenSpaceAmbientOcclusion;
         public bool FastApproximateAntiAliasing;
         public int RenderScalePercent;
+        // A battle too heavy for the GPU lowers the world's resolution under
+        // that scale until it has room again (C3AdaptiveResolution).
+        public bool AdaptiveResolution;
         public C3Upscaler Upscaler;
         public float FsrSharpness;
+        // The world's finished picture against the original's post effects',
+        // which 1 keeps (C3Tone.shader); the interface keeps its own.
+        public float ImageBrightness;
         public C3GraphicsBackend GraphicsBackend;
         // The enhancements set apart from their defaults: entries "key=1" or
         // "key=0" separated by ';', in key order (C3Enhancement). One text,
@@ -107,8 +113,12 @@ namespace C3Runtime
         public bool ChatSound;
         public float InterfaceScale;
         public bool EdgeScrolling;
-        // The wheel zooms the minimap and a middle drag pans it.
-        public bool MinimapZoom;
+        // The wheel zooms the minimap and a middle drag pans it, which the
+        // original lacks. Saves held it on by default as MinimapZoom; the
+        // new name starts everyone with the original's minimap.
+        public bool MinimapWheelZoom;
+        // The player list marks the player itself, its allies and its enemies.
+        public bool RelationMarks;
         // Our touchpad gestures (C3Trackpad); off, a touchpad is a plain mouse.
         public bool Touchpad;
         public bool RepeatingProductionOnLeftClick;
@@ -127,8 +137,13 @@ namespace C3Runtime
         // a transport's passengers, a building's production and its research.
         public C3WorldBadgeMode MineBadges;
         public C3WorldBadgeMode TransportBadges;
-        public C3WorldBadgeMode ProductionBadges;
-        public C3WorldBadgeMode UpgradeBadges;
+        // Saves held these two on the badge key by default, as
+        // ProductionBadges and UpgradeBadges; the new names show them to
+        // everyone from the start.
+        public C3WorldBadgeMode TrainingBadges;
+        public C3WorldBadgeMode ResearchBadges;
+        // What each storage, mill and town centre takes in a second.
+        public C3WorldBadgeMode IncomeBadges;
         // Badges also over allies whose economy the match shares, not only
         // the viewer's own.
         public bool AlliedBadges;
@@ -156,6 +171,8 @@ namespace C3Runtime
         public float ChatHeight;
         // The game menu's match rules show their title alone.
         public bool MatchRulesFolded;
+        // A long player list over the minimap shows every row, not its counts alone.
+        public bool PlayersListOpen;
         // The editor's tool windows folded to their title, by window name, separated by ';'.
         public string EditorWindowsFolded;
         // The replay recorder's video: its size, the custom
@@ -442,9 +459,12 @@ namespace C3Runtime
 
         // The graphics a first run starts with, by the GPU; settings the
         // player saved keep their own. Software and Intel processor graphics
-        // take Low, other integrated GPUs and small discrete cards Medium,
-        // the rest High. A 4 GB card reports a little under 4096 MB.
-        internal const int HighPresetMinimumMemoryMegabytes = 3584;
+        // take Low, other integrated GPUs and discrete cards of up to 4 GB
+        // (GTX 1050 Ti, GTX 1650) Medium, the rest High.
+        internal const int HighPresetMinimumMemoryMegabytes = 4608;
+        // Below this Medium starts with medium textures, for their memory. A
+        // 4 GB card reports a little under 4096 MB.
+        internal const int HighTexturesMinimumMemoryMegabytes = 3584;
 
         public static C3GraphicsPreset DefaultGraphicsPreset(C3Gpu gpu) => gpu.Kind switch
         {
@@ -464,16 +484,33 @@ namespace C3Runtime
         internal static C3SettingsValues DefaultsFor(C3Gpu gpu, DisplayInfo? display = null)
         {
             C3SettingsValues values = BaseDefaults(display);
-            values.ApplyGraphicsPreset(DefaultGraphicsPreset(gpu));
+            C3GraphicsPreset preset = DefaultGraphicsPreset(gpu);
+            values.ApplyGraphicsPreset(preset);
+            // The enhancements stay at their own defaults whatever the preset,
+            // but for the units' shadows, which are part of Medium's speed.
+            values.Enhancements = string.Empty;
+            if (preset == C3GraphicsPreset.Medium)
+            {
+                values.SetEnhancement(C3Enhancements.UnitShadows, false);
+                values.SetEnhancement(C3Enhancements.ContactShadows, true);
+                if (gpu.Kind != C3GpuKind.Discrete || gpu.MemoryMegabytes < HighTexturesMinimumMemoryMegabytes)
+                    values.TextureQuality = C3TextureQuality.Medium;
+            }
             return values;
         }
+
+        public const float MinimumImageBrightness = 0.5f, MaximumImageBrightness = 1.2f;
 
         private static C3SettingsValues BaseDefaults(DisplayInfo? display) => new()
         {
             VerticalSync = false,
             Fullscreen = true,
-            FullscreenType = Application.platform is RuntimePlatform.OSXPlayer or RuntimePlatform.OSXEditor
-                ? C3FullscreenType.Native : C3FullscreenType.Borderless,
+            FullscreenType = Application.platform switch
+            {
+                RuntimePlatform.OSXPlayer or RuntimePlatform.OSXEditor => C3FullscreenType.Native,
+                RuntimePlatform.WindowsPlayer or RuntimePlatform.WindowsEditor => C3FullscreenType.Exclusive,
+                _ => C3FullscreenType.Borderless
+            },
             ResolutionWidth = DefaultSize(display, workArea: false).x,
             ResolutionHeight = DefaultSize(display, workArea: false).y,
             WindowWidth = DefaultSize(display, workArea: true).x,
@@ -487,8 +524,10 @@ namespace C3Runtime
             ScreenSpaceAmbientOcclusion = true,
             FastApproximateAntiAliasing = true,
             RenderScalePercent = 100,
+            AdaptiveResolution = true,
             Upscaler = C3Upscaler.Fsr,
             FsrSharpness = 0.92f,
+            ImageBrightness = 0.9f,
             GraphicsBackend = C3GraphicsBackend.Automatic,
             Addons = string.Empty,
             AddonOrder = string.Empty,
@@ -510,15 +549,21 @@ namespace C3Runtime
             ChatSound = true,
             InterfaceScale = 1,
             EdgeScrolling = true,
-            MinimapZoom = true,
+            MinimapWheelZoom = false,
+            RelationMarks = false,
+            RepeatingProductionOnLeftClick = true,
+            ZSelectsAllTypes = true,
+            SquadCenterOnFirstRow = true,
+            ShiftPlansBuildings = true,
             FerryLandingSpots = true,
             Touchpad = true,
             ShowMillFields = true,
             ShowWeaponRanges = true,
             MineBadges = C3WorldBadgeMode.Always,
             TransportBadges = C3WorldBadgeMode.Always,
-            ProductionBadges = C3WorldBadgeMode.HoldToShow,
-            UpgradeBadges = C3WorldBadgeMode.HoldToShow,
+            TrainingBadges = C3WorldBadgeMode.Always,
+            ResearchBadges = C3WorldBadgeMode.Always,
+            IncomeBadges = C3WorldBadgeMode.Always,
             AlliedBadges = true,
             ShowLockedCommands = true,
             ShowControlGroups = true,
@@ -532,7 +577,7 @@ namespace C3Runtime
             CameraMoveSpeed = 1,
             CameraZoomSpeed = 1,
             CameraRotationSpeed = 1,
-            Locale = DefaultLocale,
+            Locale = C3VanillaLocales.Russian,
             Hotkeys = Array.Empty<C3HotkeyBinding>(),
             PlayerName = Environment.UserName,
             AddonSharing = C3AddonSharing.Request
@@ -547,13 +592,14 @@ namespace C3Runtime
             values.ShowMillFields = false;
             values.MineBadges = C3WorldBadgeMode.Off;
             values.TransportBadges = C3WorldBadgeMode.Off;
-            values.ProductionBadges = C3WorldBadgeMode.Off;
-            values.UpgradeBadges = C3WorldBadgeMode.Off;
+            values.TrainingBadges = C3WorldBadgeMode.Off;
+            values.ResearchBadges = C3WorldBadgeMode.Off;
+            values.IncomeBadges = C3WorldBadgeMode.Off;
             values.AlliedBadges = false;
             values.ShowLockedCommands = false;
             values.InspectionMode = C3InspectionMode.Legacy;
             values.ShiftPlansBuildings = false;
-            values.MinimapZoom = false;
+            values.MinimapWheelZoom = false;
             values.FerryLandingSpots = false;
             return values;
         }
@@ -565,8 +611,9 @@ namespace C3Runtime
             Enum.IsDefined(typeof(C3InspectionMode), InspectionMode) &&
             Enum.IsDefined(typeof(C3WorldBadgeMode), MineBadges) &&
             Enum.IsDefined(typeof(C3WorldBadgeMode), TransportBadges) &&
-            Enum.IsDefined(typeof(C3WorldBadgeMode), ProductionBadges) &&
-            Enum.IsDefined(typeof(C3WorldBadgeMode), UpgradeBadges) &&
+            Enum.IsDefined(typeof(C3WorldBadgeMode), TrainingBadges) &&
+            Enum.IsDefined(typeof(C3WorldBadgeMode), ResearchBadges) &&
+            Enum.IsDefined(typeof(C3WorldBadgeMode), IncomeBadges) &&
             Enum.IsDefined(typeof(C3BoxSelection), BoxSelection) &&
             Enum.IsDefined(typeof(C3FrameRateLimit), FrameRateLimit) &&
             Enum.IsDefined(typeof(C3FullscreenType), FullscreenType) && ResolutionWidth >= 640 && ResolutionHeight >= 480 &&
@@ -580,6 +627,8 @@ namespace C3Runtime
             Enum.IsDefined(typeof(C3LightingStyle), LightingStyle) &&
             RenderScalePercent is >= 50 and <= 200 && RenderScalePercent % 5 == 0 &&
             Enum.IsDefined(typeof(C3Upscaler), Upscaler) && InRange(FsrSharpness, 0, 1) &&
+            // 0 in a save from before it, which takes the default (C3Settings.Decode).
+            (ImageBrightness == 0 || InRange(ImageBrightness, MinimumImageBrightness, MaximumImageBrightness)) &&
             Enum.IsDefined(typeof(C3GraphicsBackend), GraphicsBackend) &&
             InRange(MasterVolume, 0, 1) &&
             InRange(MusicVolume, 0, 1) &&
@@ -630,20 +679,36 @@ namespace C3Runtime
                 foreach (C3Enhancement enhancement in enhancements ?? C3Enhancements.All)
                     if (enhancement.SetByPresets) SetEnhancement(enhancement, enhancement.For(preset));
             }
-            // The original's guiSetLow, guiSetMedium and guiSetHigh presets.
+            // The original's guiSetLow and guiSetHigh presets. Medium is ours:
+            // timed in one battle, its textures, filtering, shaders and
+            // reflections cost a GTX 1650 nothing against High's, and its
+            // speed comes from the units' shadows, ambient occlusion and FXAA.
             (TextureFiltering, TextureQuality, ShaderQuality, ShadowQuality, WaterReflectionQuality,
                 ScreenSpaceAmbientOcclusion, FastApproximateAntiAliasing) = preset switch
             {
                 C3GraphicsPreset.Low => (C3TextureFiltering.Isotropic, C3TextureQuality.Low,
                     C3ShaderQuality.ShaderModel2, C3ShadowQuality.Off, C3WaterReflectionQuality.Low, false, false),
-                C3GraphicsPreset.Medium => (C3TextureFiltering.Anisotropic4x, C3TextureQuality.Medium,
-                    C3ShaderQuality.ShaderModel3, C3ShadowQuality.Low, C3WaterReflectionQuality.Medium, false, false),
+                C3GraphicsPreset.Medium => (C3TextureFiltering.Anisotropic16x, C3TextureQuality.High,
+                    C3ShaderQuality.ShaderModel3, C3ShadowQuality.Medium, C3WaterReflectionQuality.Medium, false, false),
                 C3GraphicsPreset.High => (C3TextureFiltering.Anisotropic16x, C3TextureQuality.High,
                     C3ShaderQuality.ShaderModel3, C3ShadowQuality.Medium, C3WaterReflectionQuality.High, true, true),
                 C3GraphicsPreset.Custom => (TextureFiltering, TextureQuality, ShaderQuality, ShadowQuality,
                     WaterReflectionQuality, ScreenSpaceAmbientOcclusion, FastApproximateAntiAliasing),
                 _ => throw new ArgumentOutOfRangeException(nameof(preset))
             };
+        }
+
+        // What a preset sets, as in other settings: the way back to defaults
+        // that match no preset.
+        public void CopyGraphicsPreset(C3SettingsValues from, IReadOnlyList<C3Enhancement> enhancements)
+        {
+            ShadowSampling = from.ShadowSampling;
+            foreach (C3Enhancement enhancement in enhancements)
+                if (enhancement.SetByPresets) SetEnhancement(enhancement, from.Enhancement(enhancement));
+            (TextureFiltering, TextureQuality, ShaderQuality, ShadowQuality, WaterReflectionQuality,
+                ScreenSpaceAmbientOcclusion, FastApproximateAntiAliasing) = (from.TextureFiltering, from.TextureQuality,
+                from.ShaderQuality, from.ShadowQuality, from.WaterReflectionQuality, from.ScreenSpaceAmbientOcclusion,
+                from.FastApproximateAntiAliasing);
         }
 
         private static bool InRange(float value, float minimum, float maximum) =>

@@ -85,7 +85,9 @@ namespace C3Presentation
         private readonly Dictionary<ulong, int> columns = new();
         // This frame's groups, from their modes and the badge key, and the
         // object under the cursor a hover group shows.
-        private BadgeShow showMines, showTransports, showProduction, showUpgrades;
+        private BadgeShow showMines, showTransports, showProduction, showUpgrades, showIncome;
+        // This frame's InspectableSlots.
+        private uint inspectable;
         private C3ClientPlayerView? playerView;
         private ulong hoveredId;
         private EntityQuery deposits;
@@ -102,13 +104,15 @@ namespace C3Presentation
         private readonly Dictionary<string, int> badgeIcons = new();
         private readonly Dictionary<uint, int> researchIcons = new();
         private readonly Dictionary<C3NationUnitId, int> productIcons = new();
+        private readonly Dictionary<C3NationUnitId, int> buildingIcons = new();
         private readonly Dictionary<uint, int> unitIcons = new();
         private readonly Dictionary<C3ResourceKind, int> resourceIcons = new();
         private readonly List<C3ResourceCost> price = new();
         private readonly C3PassengerOrder passengerOrder = new();
         private readonly List<(C3NationUnitId Id, int Icon, short Count, short Coming)> passengerTypes = new();
         private Comparison<(C3NationUnitId Id, int Icon, short Count, short Coming)>? passengerComparison;
-        // The counts of the built mines the viewer may inspect, by mine id.
+        // The counts of the built mines near the view the viewer may inspect,
+        // by mine id.
         private NativeParallelHashMap<ulong, C3MineAvailability> mineCounts;
         private NativeParallelHashMap<Entity, float> alphas;
         private NativeList<C3ResourceIcon> icons;
@@ -128,7 +132,8 @@ namespace C3Presentation
                 .WithAll<C3ResourceDeposit, LocalTransform, C3EntitiesGraphicsBinding>()
                 .Build(this);
             mines = new EntityQueryBuilder(Allocator.Temp)
-                .WithAll<C3MineAvailability, C3ConstructionSite, WorldEntityIdentity, WorldEntityOwner, C3LifeState>()
+                .WithAll<C3MineAvailability, C3ConstructionSite, WorldEntityIdentity, WorldEntityOwner, C3LifeState,
+                    LocalTransform>()
                 .Build(this);
             localPlayers = new EntityQueryBuilder(Allocator.Temp).WithAll<C3LocalPlayer>().Build(this);
             producers = new EntityQueryBuilder(Allocator.Temp)
@@ -152,12 +157,14 @@ namespace C3Presentation
             shown = new NativeList<C3ResourceIcon>(Allocator.Persistent);
             badgeCandidates = new NativeList<BadgeCandidate>(Allocator.Persistent);
             workingHosts = new NativeParallelHashSet<ulong>(64, Allocator.Persistent);
+            CreateIncome();
         }
 
         protected override void OnDestroy()
         {
             if (unitControl != null) unitControl.ClearResourceIcons(state);
             state.Icons = default;
+            state.IconsVersion++;
             state.Huds = default;
             state.Badges = default;
             state.Passengers = default;
@@ -176,6 +183,7 @@ namespace C3Presentation
             shown.Dispose();
             badgeCandidates.Dispose();
             workingHosts.Dispose();
+            DestroyIncome();
             if (uvs.IsCreated) uvs.Dispose();
         }
 
@@ -220,6 +228,7 @@ namespace C3Presentation
                         continue;
                     }
                     atlasPath = path;
+                    state.IconsVersion++;
                     state.Atlas.filterMode = FilterMode.Bilinear;
                     state.Atlas.wrapMode = TextureWrapMode.Clamp;
                 }
@@ -255,6 +264,9 @@ namespace C3Presentation
             }
 
             icons.Clear();
+            ReadBadgeModes();
+            inspectable = InspectableSlots();
+            UpdateIncome();
             Camera camera = Camera.main;
             if (camera != null && camera.pixelHeight > 0)
             {
@@ -262,12 +274,12 @@ namespace C3Presentation
                 // as fogged, so none flashes in and out while the snapshot
                 // arrives.
                 C3ClientFogSystem? fog = World.GetExistingSystemManaged<C3ClientFogSystem>();
+                look = new CameraView(camera);
                 mineCounts.Clear();
-                ReadBadgeModes();
                 if (!mines.IsEmpty && showMines != BadgeShow.None)
                     new CollectMineCountsJob
                     {
-                        Inspectable = InspectableSlots(), Counts = mineCounts, All = showMines == BadgeShow.All,
+                        Inspectable = inspectable, View = look.Matrix, Counts = mineCounts, All = showMines == BadgeShow.All,
                         HoveredId = hoveredId, Selected = GetComponentLookup<C3Selected>(true)
                     }.Run(mines);
                 new CollectIconsJob
@@ -301,6 +313,7 @@ namespace C3Presentation
                 badges.Length == shownBadges.Length && badges.AsArray().ArraysEqual(shownBadges.AsArray()) &&
                 passengers.Length == shownPassengers.Length && passengers.AsArray().ArraysEqual(shownPassengers.AsArray());
             if (sameIcons && sameBadges) return;
+            if (!sameIcons) state.IconsVersion++;
             shown.CopyFrom(icons);
             state.Icons = shown.AsArray().AsReadOnly();
             shownHuds.CopyFrom(huds);
@@ -315,8 +328,9 @@ namespace C3Presentation
         // One column per building with anything to show: its HP bar (any
         // owner, by the original's rules, C3BuildingHealthBarSystem), a
         // mine's count, and for the buildings the viewer may inspect their
-        // running research, else their production; one over each loaded
-        // transport, its passengers. Only where the viewer sees it now.
+        // running research, else their production, else that an army's
+        // building trains nothing, and what a storage takes in; one over each
+        // loaded transport, its passengers. Only where the viewer sees it now.
         private void CollectColumns(Camera camera)
         {
             C3ClientFogSystem? fog = World.GetExistingSystemManaged<C3ClientFogSystem>();
@@ -324,7 +338,7 @@ namespace C3Presentation
             receive ??= World.GetExistingSystemManaged<C3ClientReplicationReceiveSystem>();
             if (World.GetExistingSystemManaged<C3BuildingHealthBarSystem>() is { } healthBars)
                 foreach (C3HealthBar bar in healthBars.Bars)
-                    if (Column(bar.Entity, bar.Id, camera, fog.View, out int column))
+                    if (Column(bar.Entity, bar.Id, camera, fog.View, out int column, bar: true))
                         huds[column] = huds[column].WithHealth(bar.HealthRatio);
             foreach (var mine in mineCounts)
                 if (receive != null && receive.TryGetReplicaEntity(mine.Key, out Entity entity) &&
@@ -332,12 +346,12 @@ namespace C3Presentation
                     huds[column] = huds[column].WithCount(mine.Value.OccupantCount, mine.Value.ReservedCount,
                         mine.Value.Capacity);
 
-            uint inspectable = InspectableSlots();
             if (inspectable == 0) return;
+            if (showIncome != BadgeShow.None) AddIncome(camera, fog.View);
             C3WorldCatalogs catalogs = C3WorldCatalogAccess.Get(EntityManager);
             double tick = SystemAPI.TryGetSingleton(out C3ReplicaClock clock) ? clock.EstimatedServerTick : 0;
             workingHosts.Clear();
-            if (showUpgrades != BadgeShow.None)
+            if (showUpgrades != BadgeShow.None || showProduction != BadgeShow.None)
                 for (uint owner = 1; owner <= C3ControlSet.MaximumSlot; owner++)
                     if (Inspects(inspectable, owner) && C3ClientReplicationReceiveSystem.EconomyOf(EntityManager, owner) is { } hosts)
                         foreach (KeyValuePair<ulong, C3ResearchHostState> host in hosts.Hosts)
@@ -350,7 +364,10 @@ namespace C3Presentation
                     HoveredId = hoveredId, WorkingHosts = workingHosts,
                     Selected = GetComponentLookup<C3Selected>(true),
                     Queues = GetComponentLookup<C3ProductionReplicaState>(true),
-                    Entries = GetBufferLookup<C3ProductionReplicaEntry>(true), Candidates = badgeCandidates
+                    Entries = GetBufferLookup<C3ProductionReplicaEntry>(true),
+                    // Only the viewer's own: an ally minds its own barracks.
+                    Own = OwnSlots(), View = look.Matrix, Traits = traits, Types = GetComponentLookup<C3NationUnitIndex>(true),
+                    Candidates = badgeCandidates
                 }.Run(producers);
             foreach (BadgeCandidate candidate in badgeCandidates)
             {
@@ -360,11 +377,18 @@ namespace C3Presentation
                 bool researching = Shows(showUpgrades, entity, id) && economy != null &&
                     economy.Hosts.TryGetValue(id, out host) && host.IsWorking;
                 bool producing = !researching && Shows(showProduction, entity, id) && Producing(entity);
-                if (!researching && !producing || !Column(entity, id, camera, fog.View, out int column)) continue;
+                bool idle = !researching && !producing && candidate.Idle;
+                if (!researching && !producing && !idle || !Column(entity, id, camera, fog.View, out int column)) continue;
                 float2 center = huds[column].Base;
                 if (researching)
                 {
                     AddResearch(catalogs, tick, center, id, host);
+                    continue;
+                }
+                if (idle)
+                {
+                    badges.Add(new C3StatusBadge(center, C3StatusBadgeKind.Idle,
+                        BuildingIcon(C3WorldCatalogAccess.IdOf(EntityManager, entity)), entity: id));
                     continue;
                 }
                 AddProduction(entity, id, center, catalogs, economy);
@@ -383,12 +407,13 @@ namespace C3Presentation
             if (showTransports != BadgeShow.None) CollectPassengers(catalogs, inspectable, camera, fog.View);
         }
 
-        // The building's column, added the first time it has anything.
-        private bool Column(Entity entity, ulong id, Camera camera, C3ClientFogView fogView, out int column)
+        // The building's column, added the first time it has anything. Only
+        // the HP bars, which come first, need its width.
+        private bool Column(Entity entity, ulong id, Camera camera, C3ClientFogView fogView, out int column, bool bar = false)
         {
             if (columns.TryGetValue(id, out column)) return true;
             column = -1;
-            if (!ColumnBase(entity, camera, fogView, out float2 bottom, out bool overDeposit, out float2 barSize,
+            if (!ColumnBase(entity, fogView, bar, out float2 bottom, out bool overDeposit, out float2 barSize,
                     out float size))
                 return false;
             column = huds.Length;
@@ -402,7 +427,7 @@ namespace C3Presentation
         // lift (C3BuildingHealthBarSystem.Lift), scaled with the object; over
         // a mine's deposit icon (overDeposit); up a transport's mast.
         // The bar is as wide as 0.9 of its custom box on screen.
-        private bool ColumnBase(Entity entity, Camera camera, C3ClientFogView fogView, out float2 bottom,
+        private bool ColumnBase(Entity entity, C3ClientFogView fogView, bool bar, out float2 bottom,
             out bool overDeposit, out float2 barSize, out float size)
         {
             size = 1f;
@@ -422,23 +447,23 @@ namespace C3Presentation
             LocalTransform grounded = EntityManager.HasComponent<C3EntitiesGraphicsBinding>(entity)
                 ? EntityManager.GetComponentData<C3EntitiesGraphicsBinding>(entity).GroundedTransform(transform)
                 : transform;
-            if (math.distance(grounded.Position, (float3)camera.transform.position) > maxDistance) return false;
+            if (math.distance(grounded.Position, look.Position) > maxDistance) return false;
             bool selectable = EntityManager.HasComponent<C3Selectable>(entity);
             C3Selectable shape = selectable ? EntityManager.GetComponentData<C3Selectable>(entity) : default;
-            Vector3 point;
+            float3 point;
             if (EntityManager.HasComponent<C3MineAvailability>(entity) && DepositIcon(entity, out float3 icon))
             {
-                point = camera.WorldToScreenPoint(icon);
+                point = look.Screen(icon);
                 overDeposit = true;
             }
             else if (EntityManager.HasComponent<C3ConstructionSite>(entity) && selectable)
             {
-                Vector3 root = camera.WorldToScreenPoint(grounded.Position);
-                float pixelsPerMetre = math.abs(camera.WorldToScreenPoint(grounded.Position +
-                    (float3)camera.transform.right).x - root.x);
+                float3 root = look.Screen(grounded.Position);
+                float pixelsPerMetre = math.abs(look.Screen(grounded.Position +
+                    look.Right).x - root.x);
                 float top = math.round(root.y) +
                     math.floor(C3BuildingHealthBarSystem.Lift(shape) * transform.Scale * pixelsPerMetre);
-                point = new Vector3(math.round(root.x), top - BarPixels, root.z);
+                point = new float3(math.round(root.x), top - BarPixels, root.z);
             }
             else
             {
@@ -448,29 +473,29 @@ namespace C3Presentation
                     ? shape.CustomRayBoundsMaximum.y
                     : shape.LocalBoundsCenter.y + shape.LocalBoundsExtents.y) * transform.Scale;
                 float drawnTop = selectable ? (shape.DrawnBoundsCenter.y + shape.DrawnBoundsExtents.y) * transform.Scale : 0f;
-                point = camera.WorldToScreenPoint(grounded.Position +
+                point = look.Screen(grounded.Position +
                     new float3(0f, math.lerp(hullTop, drawnTop, MastFraction), 0f));
             }
             // The column rises from its bottom: gone once that is above the
             // view, still partly in it a while below.
-            if (point.z <= 0f || point.x < -OffscreenMargin || point.x > camera.pixelWidth + OffscreenMargin ||
-                point.y < -OffscreenMargin || point.y > camera.pixelHeight + BarPixels) return false;
+            if (point.z <= 0f || point.x < -OffscreenMargin || point.x > look.Pixels.x + OffscreenMargin ||
+                point.y < -OffscreenMargin || point.y > look.Pixels.y + BarPixels) return false;
             float width = 3f;
-            if (selectable)
+            if (selectable && bar)
             {
                 C3SelectionRayBox box = C3SelectionRayBox.Create(shape, grounded);
                 float left = float.MaxValue, right = float.MinValue;
                 for (int corner = 0; corner < 8; corner++)
                 {
-                    float x = camera.WorldToScreenPoint(box.Corner(corner)).x;
+                    float x = look.Screen(box.Corner(corner)).x;
                     left = math.min(left, x);
                     right = math.max(right, x);
                 }
                 width = math.max(3f, math.round((right - left) * .9f));
             }
-            barSize = new float2(width / camera.pixelWidth, BarPixels / camera.pixelHeight);
-            bottom = new float2(point.x / camera.pixelWidth, 1f - point.y / camera.pixelHeight);
-            float distance = math.max(1f, math.distance(grounded.Position, (float3)camera.transform.position));
+            barSize = new float2(width / look.Pixels.x, BarPixels / look.Pixels.y);
+            bottom = new float2(point.x / look.Pixels.x, 1f - point.y / look.Pixels.y);
+            float distance = math.max(1f, math.distance(grounded.Position, look.Position));
             size = math.round(100f * math.clamp(math.sqrt(ReferenceDistance / distance), SmallestColumn, LargestColumn)) / 100f;
             return true;
         }
@@ -492,7 +517,9 @@ namespace C3Presentation
         private static bool Inspects(uint inspectable, uint slot) =>
             slot is >= 1 and <= C3ControlSet.MaximumSlot && (inspectable & (1u << (int)(slot - 1))) != 0;
 
-        private static byte Percent(double fraction) => (byte)math.clamp((int)(fraction * 100), 0, 100);
+        // In steps the 24px meter just shows: each new value lays the plate out
+        // and paints it again, and a base trains in dozens of buildings.
+        private static byte Percent(double fraction) => (byte)(math.clamp((int)(fraction * 20), 0, 20) * 5);
 
         private bool Producing(Entity entity)
         {
@@ -662,6 +689,15 @@ namespace C3Presentation
             return index;
         }
 
+        // The picture the HUD's idle barracks button shows.
+        private int BuildingIcon(C3NationUnitId building)
+        {
+            if (buildingIcons.TryGetValue(building, out int index)) return index;
+            index = BadgeIcon(catalog!.ResolveObjectIcon(building.ObjectSid.ToString(), isBuilding: true));
+            buildingIcons.Add(building, index);
+            return index;
+        }
+
         private int ProductIcon(C3NationUnitId product)
         {
             if (productIcons.TryGetValue(product, out int index)) return index;
@@ -694,7 +730,7 @@ namespace C3Presentation
             hoveredId = playerView?.CursorEntity?.Value ?? 0;
             if (settings == null)
             {
-                showMines = showTransports = showProduction = showUpgrades = BadgeShow.All;
+                showMines = showTransports = showProduction = showUpgrades = showIncome = BadgeShow.All;
                 return;
             }
             C3Runtime.C3SettingsValues values = settings.Effective;
@@ -702,8 +738,10 @@ namespace C3Presentation
                 hotkeys.HeldThroughCommands("interface:badges", keyboard);
             showMines = Shows(values.MineBadges, held);
             showTransports = Shows(values.TransportBadges, held);
-            showProduction = Shows(values.ProductionBadges, held);
-            showUpgrades = Shows(values.UpgradeBadges, held);
+            showProduction = Shows(values.TrainingBadges, held);
+            showUpgrades = Shows(values.ResearchBadges, held);
+            showIncome = Shows(values.IncomeBadges, held);
+            countIncome = values.IncomeBadges != C3Runtime.C3WorldBadgeMode.Off;
         }
 
         internal enum BadgeShow : byte { None, Hover, All }
@@ -739,6 +777,10 @@ namespace C3Presentation
             return mask;
         }
 
+        // The slots the viewer plays; every one for a spectator.
+        private uint OwnSlots() => !localPlayers.TryGetSingleton(out C3LocalPlayer local) ? 0 :
+            local.IsSpectator ? uint.MaxValue : local.Controls.Mask;
+
         private void ForgetVanished()
         {
             using NativeArray<Entity> current = deposits.ToEntityArray(Allocator.Temp);
@@ -754,10 +796,13 @@ namespace C3Presentation
             public Entity Entity;
             public ulong Id;
             public uint Slot;
+            // Trains an army and trains nothing now.
+            public bool Idle;
         }
 
         // The complete buildings of inspected owners whose research at work
-        // or production queue their group shows: the rest show no badge, and
+        // or production queue their group shows, and the viewer's own that
+        // could train an army and train nothing: the rest show no badge, and
         // most buildings are the rest. As Shows and Producing.
         [BurstCompile]
         private partial struct CollectBadgeCandidatesJob : IJobEntity
@@ -769,18 +814,34 @@ namespace C3Presentation
             [ReadOnly] public ComponentLookup<C3Selected> Selected;
             [ReadOnly] public ComponentLookup<C3ProductionReplicaState> Queues;
             [ReadOnly] public BufferLookup<C3ProductionReplicaEntry> Entries;
+            public uint Own;
+            public float4x4 View;
+            // Empty before the match's catalogs are here.
+            [ReadOnly] public NativeArray<BuildingTraits> Traits;
+            [ReadOnly] public ComponentLookup<C3NationUnitIndex> Types;
             public NativeList<BadgeCandidate> Candidates;
 
             private void Execute(Entity entity, in C3ConstructionSite site, in WorldEntityIdentity identity,
-                in WorldEntityOwner owner)
+                in WorldEntityOwner owner, in LocalTransform transform)
             {
                 uint slot = owner.SlotId.Value;
                 ulong id = identity.Id.Value;
-                if (!Inspects(Inspectable, slot) || site.Status != C3ConstructionStatus.Complete) return;
-                if (Shows(Upgrades, entity, id) && WorkingHosts.Contains(id) ||
-                    Shows(Production, entity, id) && Producing(entity))
+                if (!Inspects(Inspectable, slot) || site.Status != C3ConstructionStatus.Complete ||
+                    !NearView(transform.Position, View)) return;
+                bool working = WorkingHosts.Contains(id), production = Shows(Production, entity, id);
+                if (Shows(Upgrades, entity, id) && working || production && Producing(entity))
                     Candidates.Add(new BadgeCandidate { Entity = entity, Id = id, Slot = slot });
+                // A building at work on an upgrade is not idle, its badge
+                // shown or not.
+                else if (production && !working && Inspects(Own, slot) && Idle(entity))
+                    Candidates.Add(new BadgeCandidate { Entity = entity, Id = id, Slot = slot, Idle = true });
             }
+
+            // It trains nothing, as the caller found, though it could.
+            private bool Idle(Entity entity) =>
+                Queues.TryGetComponent(entity, out C3ProductionReplicaState state) && state.QueueVisible &&
+                Types.TryGetComponent(entity, out C3NationUnitIndex type) && type.IsResolved &&
+                type.BlobArrayIndex <= Traits.Length && Traits[type.BlobArrayIndex - 1].TrainsArmy;
 
             private bool Shows(BadgeShow show, Entity entity, ulong id) => show == BadgeShow.All ||
                 show == BadgeShow.Hover && (id == HoveredId || Selected.HasComponent(entity) && Selected.IsComponentEnabled(entity));
@@ -799,6 +860,7 @@ namespace C3Presentation
         private partial struct CollectMineCountsJob : IJobEntity
         {
             public uint Inspectable;
+            public float4x4 View;
             public NativeParallelHashMap<ulong, C3MineAvailability> Counts;
             // Every mine, or only the hovered and the selected ones.
             public bool All;
@@ -806,12 +868,13 @@ namespace C3Presentation
             [ReadOnly] public ComponentLookup<C3Selected> Selected;
 
             private void Execute(Entity entity, in C3MineAvailability mine, in C3ConstructionSite site,
-                in WorldEntityIdentity identity, in WorldEntityOwner owner, in C3LifeState life)
+                in WorldEntityIdentity identity, in WorldEntityOwner owner, in C3LifeState life, in LocalTransform transform)
             {
                 uint slot = owner.SlotId.Value;
                 // A ruin keeps its mine's availability yet shows no count.
                 if (!life.IsAlive || site.Status != C3ConstructionStatus.Complete || mine.Capacity == 0 ||
-                    slot is < 1 or > C3ControlSet.MaximumSlot || (Inspectable & (1u << (int)(slot - 1))) == 0)
+                    slot is < 1 or > C3ControlSet.MaximumSlot || (Inspectable & (1u << (int)(slot - 1))) == 0 ||
+                    !NearView(transform.Position, View))
                     return;
                 if (!All && identity.Id.Value != HoveredId &&
                     !(Selected.HasComponent(entity) && Selected.IsComponentEnabled(entity))) return;

@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using C3Navigation;
 using C3Objects;
 using C3World;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -313,6 +315,8 @@ namespace C3Gameplay
         private readonly Queue<int2> wallFrontier = new();
         private readonly List<(ulong Id, Entity Entity)> wallSurplus = new();
         private readonly C3WallPlacementContext wallContext = new();
+        // One builder's pieces of the wall being laid.
+        private readonly List<(ulong Site, float2 Point, float2 Direction)> wallOrders = new();
         private EntityQuery wallPieces;
         private EntityQuery entityIds;
         private EntityQuery obstacleBuildings;
@@ -906,22 +910,23 @@ namespace C3Gameplay
             for (int builderIndex = 0; builderIndex < builders.Count; builderIndex++)
             {
                 int start = builderIndex * wallSites.Count / builders.Count;
+                float2 from = EntityManager.GetComponentData<LocalTransform>(builders[builderIndex].Entity).Position.xz;
+                wallOrders.Clear();
                 for (int step = 0; step < wallSites.Count; step++)
                 {
                     int index = step < wallSites.Count - start ? start + step : wallSites.Count - 1 - step;
                     (ulong siteId, int sprite, int2 cell) = wallSites[index];
                     float2 position = C3WallLayout.UnityCenter(cell);
                     IReadOnlyList<float2> points = definition.Wall!.Piece(sprite).BuilderPoints;
-                    float2 from = EntityManager.GetComponentData<LocalTransform>(builders[builderIndex].Entity).Position.xz;
                     float2 destination = position + points[0];
                     foreach (float2 point in points)
                         if (math.distancesq(from, position + point) < math.distancesq(from, destination))
                             destination = position + point;
-                    C3OrderCommands.Build(EntityManager, builders[builderIndex].Entity, siteId,
-                        destination, command.PlayerSlot,
-                        targetDirection: math.normalizesafe(position - destination, new float2(0f, 1f)),
-                        queueMode: step == 0 ? command.QueueMode : C3OrderQueueMode.Append);
+                    wallOrders.Add((siteId, destination, math.normalizesafe(position - destination, new float2(0f, 1f))));
                 }
+
+                C3OrderCommands.BuildLine(EntityManager, builders[builderIndex].Entity, wallOrders,
+                    command.PlayerSlot, command.QueueMode);
             }
 
             return C3EconomyBlockReason.None;
@@ -1998,6 +2003,8 @@ namespace C3Gameplay
         // Rebuilt from live order heads, so stopped, dead and captured builders
         // release their points without a separate persistent owner to restore.
         private readonly Dictionary<Entity, uint> reservedPoints = new();
+        // What the builders of one site share while they take their points.
+        private readonly Dictionary<Entity, (IReadOnlyList<float2> Points, float2 Position)> reservingSites = new();
         private readonly HashSet<Entity> reservedBuilders = new();
         private readonly C3ConstructionBuilderPoints builderPoints = new();
         private readonly List<float2> builderPosition = new(1);
@@ -2158,7 +2165,8 @@ namespace C3Gameplay
 
             SystemAPI.TryGetSingleton(out C3ResearchStatsTable researchTable);
             NativeParallelHashMap<ulong, C3DefinitionResearch> researchStats = researchTable.Stats;
-            foreach (Entity site in siteEntities)
+            using NativeList<Entity> workingSites = SitesWithWork();
+            foreach (Entity site in workingSites)
             {
                 C3ConstructionSite construction = EntityManager.GetComponentData<
                     C3ConstructionSite>(site);
@@ -2301,6 +2309,55 @@ namespace C3Gameplay
             }
         }
 
+        // The sites this update has something to do at, in query order: a
+        // big town's finished buildings are nearly all idle, and one lookup
+        // each a tick is what this system used to cost.
+        private NativeList<Entity> SitesWithWork()
+        {
+            sites.CompleteDependency();
+            EntityManager.CompleteDependencyBeforeRO<C3MineRuntime>();
+            using var contributed = new NativeParallelHashSet<Entity>(math.max(1, contributions.Count), Allocator.TempJob);
+            foreach (Entity site in contributions.Keys) contributed.Add(site);
+            var result = new NativeList<Entity>(sites.CalculateEntityCount(), Allocator.TempJob);
+            new CollectSitesWithWork
+            {
+                Entities = GetEntityTypeHandle(),
+                Construction = GetComponentTypeHandle<C3ConstructionSite>(true),
+                Life = GetComponentTypeHandle<C3LifeState>(true),
+                Mines = GetComponentTypeHandle<C3MineRuntime>(true),
+                Contributed = contributed,
+                Result = result
+            }.Run(sites);
+            return result;
+        }
+
+        [BurstCompile]
+        private struct CollectSitesWithWork : IJobChunk
+        {
+            [ReadOnly] public EntityTypeHandle Entities;
+            [ReadOnly] public ComponentTypeHandle<C3ConstructionSite> Construction;
+            [ReadOnly] public ComponentTypeHandle<C3LifeState> Life;
+            [ReadOnly] public ComponentTypeHandle<C3MineRuntime> Mines;
+            [ReadOnly] public NativeParallelHashSet<Entity> Contributed;
+            public NativeList<Entity> Result;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex,
+                bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                NativeArray<Entity> entities = chunk.GetNativeArray(Entities);
+                NativeArray<C3ConstructionSite> construction = chunk.GetNativeArray(ref Construction);
+                NativeArray<C3LifeState> life = chunk.GetNativeArray(ref Life);
+                bool mines = chunk.Has(ref Mines);
+                var enumerator = new ChunkEntityEnumerator(useEnabledMask, chunkEnabledMask, chunk.Count);
+                while (enumerator.NextEntityIndex(out int index))
+                    if (mines || !life[index].IsAlive ||
+                        construction[index].Status != C3ConstructionStatus.Complete ||
+                        construction[index].ActiveBuilderCount != 0 ||
+                        Contributed.Contains(entities[index]))
+                        Result.AddNoResize(entities[index]);
+            }
+        }
+
         private IReadOnlyList<float2> WorkPoints(Entity site)
         {
             C3ConstructionCatalog catalog = C3WorldCatalogAccess.Get(EntityManager).Construction;
@@ -2313,26 +2370,38 @@ namespace C3Gameplay
         {
             reservedPoints.Clear();
             reservedBuilders.Clear();
+            reservingSites.Clear();
+            // Nothing changes while the points are shared out, so the lookups
+            // hold; one read through the entity manager costs several of theirs.
+            ComponentLookup<C3UnitActivity> activities = GetComponentLookup<C3UnitActivity>(true);
+            ComponentLookup<C3LifeState> lives = GetComponentLookup<C3LifeState>(true);
+            ComponentLookup<WorldEntityOwner> owners = GetComponentLookup<WorldEntityOwner>(true);
+            ComponentLookup<C3NavigationGoal> goals = GetComponentLookup<C3NavigationGoal>(true);
+            ComponentLookup<C3NavigationCompletion> completions = GetComponentLookup<C3NavigationCompletion>(true);
+            CompleteDependency();
             // Preserve workers already building before assigning approaching
             // workers. Future queued orders do not occupy a site's points.
             for (int pass = 0; pass < 2; pass++)
                 foreach (Entity builder in builderEntities)
                 {
-                    bool working = EntityManager.GetComponentData<C3UnitActivity>(builder).Kind == C3UnitActivityKind.Building;
+                    bool working = activities[builder].Kind == C3UnitActivityKind.Building;
                     if (working != (pass == 0) ||
-                        !EntityManager.GetComponentData<C3LifeState>(builder).IsAlive ||
+                        !lives[builder].IsAlive ||
                         !C3UnitOrderAccess.IsActive(EntityManager, builder, C3UnitOrderKind.Build, out var order) ||
                         !sitesById.TryGetValue(order.TargetEntityId, out Entity site) ||
-                        !EntityManager.GetComponentData<C3LifeState>(site).IsAlive ||
-                        EntityManager.GetComponentData<WorldEntityOwner>(site).SlotId.Value !=
-                        EntityManager.GetComponentData<WorldEntityOwner>(builder).SlotId.Value)
+                        !lives[site].IsAlive ||
+                        owners[site].SlotId.Value !=
+                        owners[builder].SlotId.Value)
                         continue;
-                    C3NavigationGoal goal = EntityManager.GetComponentData<C3NavigationGoal>(builder);
-                    C3NavigationCompletion completion = EntityManager.GetComponentData<C3NavigationCompletion>(builder);
+                    C3NavigationGoal goal = goals[builder];
+                    C3NavigationCompletion completion = completions[builder];
                     if (completion.Revision == goal.Revision && completion.Outcome == C3NavigationOutcome.Unreachable)
                         continue;
-                    IReadOnlyList<float2> points = WorkPoints(site);
-                    float2 position = EntityManager.GetComponentData<LocalTransform>(site).Position.xz;
+                    if (!reservingSites.TryGetValue(site, out (IReadOnlyList<float2> Points, float2 Position) shared))
+                        reservingSites.Add(site, shared = (WorkPoints(site),
+                            EntityManager.GetComponentData<LocalTransform>(site).Position.xz));
+                    IReadOnlyList<float2> points = shared.Points;
+                    float2 position = shared.Position;
                     reservedPoints.TryGetValue(site, out uint taken);
                     for (int index = 0; index < math.min(points.Count, C3ConstructionDefinition.BuilderCountLimit); index++)
                     {

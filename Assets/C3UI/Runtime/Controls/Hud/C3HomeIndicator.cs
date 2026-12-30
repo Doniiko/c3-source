@@ -17,11 +17,14 @@ namespace C3UI.Controls.Hud
         public C3HomeIndicator()
         {
             AddToClassList("c3-home-indicator");
+            // Only the icon takes the pointer: the line's box reaches far past
+            // what it draws, and a click there is meant for the ground.
+            pickingMode = PickingMode.Ignore;
             C3Tooltip.Prefer(this, C3TooltipPlacement.Beside);
             icon = new C3Image { Source = "hud-material://icons.nofarm", pickingMode = PickingMode.Position };
             icon.AddToClassList("c3-home-icon");
             Add(icon);
-            text = new Label();
+            text = new Label { pickingMode = PickingMode.Ignore };
             text.AddToClassList("c3-home-text");
             Add(text);
         }

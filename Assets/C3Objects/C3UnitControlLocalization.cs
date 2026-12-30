@@ -20,6 +20,13 @@ namespace C3Objects
         private readonly IReadOnlyDictionary<string, string> upgrades;
         private readonly IReadOnlyDictionary<string, string> descriptions;
         private readonly IReadOnlyDictionary<string, string> translatedText;
+        // The tables never change once loaded, and the command panel asks for
+        // the same texts at every rebuild: each is expanded once.
+        private readonly Dictionary<string, string> expandedTexts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> plainTexts = new(StringComparer.Ordinal);
+        private static readonly Regex Marks = new(@"%(def|pos|neg)%", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex Includes = new(@"%include\(([^;]+);([^)]+)\)%",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private C3UnitControlLocalization(
             IReadOnlyDictionary<string, string> unitTable,
@@ -157,18 +164,27 @@ namespace C3Objects
         {
             string expanded = ExpandIncludes(value).Replace("%farm%",
                 farmCapacity.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            return Regex.Replace(expanded, @"%(def|pos|neg)%", string.Empty, RegexOptions.IgnoreCase).Trim();
+            if (!plainTexts.TryGetValue(expanded, out string plain))
+                plainTexts.Add(expanded, plain = Marks.Replace(expanded, string.Empty).Trim());
+            return plain;
         }
 
         // Stands in for an original style include until the text is split at it.
         private const char StyleMark = '\u0001';
 
-        private string ExpandIncludes(string value) =>
-            ExpandIncludes(value, new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Replace(StyleMark.ToString(), string.Empty);
+        private string ExpandIncludes(string value)
+        {
+            if (value.IndexOf('%') < 0) return value;
+            if (!expandedTexts.TryGetValue(value, out string expanded))
+                expandedTexts.Add(value, expanded = ExpandIncludes(value, new HashSet<string>(StringComparer.OrdinalIgnoreCase))
+                    .Replace(StyleMark.ToString(), string.Empty));
+            return expanded;
+        }
 
         private string ExpandIncludes(string value, HashSet<string> active)
         {
-            return Regex.Replace(value, @"%include\(([^;]+);([^)]+)\)%", match =>
+            if (value.IndexOf('%') < 0) return value;
+            return Includes.Replace(value, match =>
             {
                 string table = match.Groups[1].Value;
                 string key = match.Groups[2].Value;
@@ -191,7 +207,7 @@ namespace C3Objects
                 string expanded = ExpandIncludes(included, active);
                 active.Remove(reference);
                 return expanded;
-            }, RegexOptions.IgnoreCase);
+            });
         }
 
         public string ResearchName(C3Research research) => ResearchTitle(research).ToString();

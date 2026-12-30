@@ -336,7 +336,7 @@ namespace C3UI.Screens.Settings
 
                     // Turning it off turns off what requires it: said first.
                     toggle.SetValueWithoutNotify(true);
-                    confirmation = new C3ConfirmDialog(addon.Name,
+                    confirmation = new C3ConfirmDialog(text.AddonName(addon.Id, addon.Name),
                         string.Format(text.Key("ui.addons.turn_off_dependents", "Turning this off also turns off: {0}"),
                             string.Join(", ", dependents)),
                         "@ui.addons.turn_off", "@btn.cancel") { name = "addon-confirm", PrimaryControl = "confirm" };
@@ -350,7 +350,7 @@ namespace C3UI.Screens.Settings
                     confirmation.Open(modal);
                 });
 
-                C3SettingsItem row = ui.Row = AddRow(id, addon.Name, Meta(addon), editor);
+                C3SettingsItem row = ui.Row = AddRow(id, text.AddonName(addon.Id, addon.Name), Meta(addon), editor);
                 row.AddToClassList("c3-settings-addon");
                 row.style.minHeight = StyleKeyword.Null;
                 row.EnableInClassList("c3-settings-addon-refused", addon.Refused);

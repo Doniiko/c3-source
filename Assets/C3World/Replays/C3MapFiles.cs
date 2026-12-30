@@ -411,9 +411,8 @@ namespace C3World
                     meta = writer.Meta;
                 }
 
-                C3MatchFiles.DeleteSidecars(path);
-                if (File.Exists(path)) File.Replace(temporary, path, null);
-                else File.Move(temporary, path);
+                // A failed replace leaves the former map with its sidecars.
+                C3MatchFiles.PublishCopy(temporary, path, System.Threading.CancellationToken.None);
                 return meta;
             }
             catch

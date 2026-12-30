@@ -1374,7 +1374,8 @@ namespace C3Lobby
         private void ServeAddon(uint peer, string id, string version, uint transfer)
         {
             C3Addon held = Shared(id, version)!;
-            if (!packed.TryGetValue((id, version), out Task<string>? packing))
+            // One that failed is packed anew for the next joiner.
+            if (!packed.TryGetValue((id, version), out Task<string>? packing) || packing.IsFaulted)
             {
                 string zip = Path.Combine(state.Install.Config.Paths.UserData.Working, $"addon-{Guid.NewGuid():N}.zip");
                 packed[(id, version)] = packing = Task.Run(() =>

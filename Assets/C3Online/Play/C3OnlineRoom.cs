@@ -58,6 +58,7 @@ namespace C3Presentation
         {
             Room = room;
             Peers = peers;
+            meter = new C3HostMeter(room);
             room.LobbyReceived += (from, packet) =>
             {
                 if (from != room.Host) return;
@@ -74,6 +75,35 @@ namespace C3Presentation
         public Uri? Coordinator => play?.Presence?.Server;
         IC3MatchServerPeers? IC3Room.Peers => Peers;
         public bool HandsHost => true;
+
+        private readonly C3HostMeter meter;
+        public C3CentralEvent? HostAdvice => Room.Advice;
+
+        public C3HostAdviceView? HostAdviceFor(int self, int host, Func<C3CentralMember, int?> playerOf)
+        {
+            if (Room.Advice is not { } advice) return null;
+            int? Player(string id) => id == Room.You ? self : id == Room.Host ? host
+                : Room.Member(id) is { } member ? playerOf(member) : null;
+            var computers = new Dictionary<int, C3HostAdviceView.Computer>();
+            foreach (C3CentralComputer computer in advice.computers)
+                if (Player(computer.member) is { } player)
+                    computers[player] = new C3HostAdviceView.Computer(computer.ping, computer.grade, computer.lowMemory);
+            return new C3HostAdviceView(Player(advice.best), advice.why, computers);
+        }
+
+        public C3CentralEvent? Strengths => Room.Strengths;
+        public void AskStrengths() => Room.AskStrengths();
+
+        public IReadOnlyDictionary<int, int> StrengthsFor(int self, int host, Func<C3CentralMember, int?> playerOf)
+        {
+            var strengths = new Dictionary<int, int>();
+            foreach (C3CentralStrength told in Room.Strengths?.strengths ?? Array.Empty<C3CentralStrength>())
+                if ((told.member == Room.You ? self : told.member == Room.Host ? host
+                        : Room.Member(told.member) is { } member ? playerOf(member) : null) is { } player)
+                    strengths[player] = told.strength;
+            return strengths;
+        }
+
         public bool IsClosed => Room.IsClosed;
 
         public C3RoomRemoval Removal => Room.CloseCode switch
@@ -146,6 +176,8 @@ namespace C3Presentation
             if (string.IsNullOrEmpty(Room.PasswordHash))
                 Room.SetPasswordHash(C3CentralProtocol.HashRoomPassword(password));
         }
+
+        public void Continue(string room) => Room.Continues = room;
 
         public void Publish(C3LobbySummary summary, bool started) => Room.PublishSummary(summary, started);
 
@@ -498,6 +530,8 @@ namespace C3Presentation
         public void Update()
         {
             Room.Update();
+            // A player's own room (Through): a room server or a match server measures nothing.
+            if (play != null) meter.Update();
             Peers.Update();
         }
 

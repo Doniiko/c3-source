@@ -73,8 +73,9 @@ namespace C3World
 
     public static class C3BotTypes
     {
-        // Built in and always offered: an AI country no bot plays. It owns
-        // its start and stands idle.
+        // Built in: an AI country no bot plays. It owns its start and stands
+        // idle. The map editor always offers it; rooms and Custom Game only
+        // when no addon plays bots (C3BotAddon.Offered).
         public static C3BotType Idle { get; } = new("builtin/idle", "Idle", "ui.bot.idle");
 
         public static C3BotType? Find(IReadOnlyList<C3BotType> types, string id)
@@ -83,6 +84,10 @@ namespace C3World
                 if (type.Id == id) return type;
             return null;
         }
+
+        // The types with Idle last, for the map editor's sides.
+        public static IReadOnlyList<C3BotType> WithIdle(IReadOnlyList<C3BotType> types) =>
+            Find(types, Idle.Id) != null ? types : new List<C3BotType>(types) { Idle };
 
         // The type a new AI seat takes: the first marked default, else the first.
         public static C3BotType Default(IReadOnlyList<C3BotType> types)

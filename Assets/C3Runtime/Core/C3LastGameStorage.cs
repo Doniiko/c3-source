@@ -55,7 +55,10 @@ namespace C3Runtime
         public const string Map = "map";
         public const string Match = "match";
         public const string Seats = "seats";
-        internal static readonly IReadOnlyList<string> Parts = new[] { Map, Match, Seats };
+        // Whether the player has started a room (C3LastGameSettings.FirstRoom);
+        // none is kept beside games older than the mark.
+        public const string Rooms = "rooms";
+        internal static readonly IReadOnlyList<string> Parts = new[] { Map, Match, Seats, Rooms };
 
         private IC3LastGameStorage storage;
 

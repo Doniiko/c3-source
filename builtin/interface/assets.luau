@@ -17,4 +17,14 @@ if hud then
       texture_name = "interface_icons",
       coordinates = { image_width = 46, image_height = 46, x = 0, y = 0, width = 46, height = 46 },
    }
+   -- The pictures behind the menus and the loading screen (backgrounds/README.txt).
+   for index = 1, 5 do
+      local name = `c3.background.{index}`
+      textures[#textures + 1] = { lib_texture_name = name, image = `@interface/backgrounds/{index}.bmp` }
+      materials[#materials + 1] = {
+         name = name,
+         texture_name = name,
+         coordinates = { image_width = 1920, image_height = 1080, x = 0, y = 0, width = 1920, height = 1080 },
+      }
+   end
 end

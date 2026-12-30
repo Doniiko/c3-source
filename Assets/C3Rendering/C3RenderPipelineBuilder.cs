@@ -303,6 +303,7 @@ namespace C3Rendering
             applied = true;
             process.Install.Overrides.Changed += ApplyAssetOverrides;
             process.Settings.Changed += ApplyGraphicsSettings;
+            process.Graphics.ScaleChanged += ApplyCameraRenderingSettings;
             RenderPipelineManager.beginContextRendering += FitShadowDistance;
         }
 
@@ -446,13 +447,15 @@ namespace C3Rendering
 
         // A sun the day's orbit carries high washes near-white ground out to
         // a white sheet in the tone pass, so the orbit turns the light about
-        // the sky but raises it no higher than this, degrees above the
-        // horizon.
-        internal const float HighestSun = 33.7f;
+        // the sky but raises it no higher than the original's sun, degrees
+        // above the horizon: that one stands where its clock does, at its
+        // start hour, and a higher one lights the ground brighter than the
+        // original's from noon on.
+        internal const float HighestSun = 27.5f;
 
-        // Winter ground lights from no higher than the original's sun, which
-        // stands where its clock does, at its start hour: higher, snow reads
-        // brighter than the original's at noon and in the evening.
+        // Winter ground lights from no higher than the original's sun either:
+        // higher, snow reads brighter than the original's at noon and in the
+        // evening.
         internal const float HighestWinterSun = 27.5f;
 
         // How much of the ground in view is winter's (SetWinterShare).
@@ -511,6 +514,7 @@ namespace C3Rendering
 
             process.Install.Overrides.Changed -= ApplyAssetOverrides;
             process.Settings.Changed -= ApplyGraphicsSettings;
+            process.Graphics.ScaleChanged -= ApplyCameraRenderingSettings;
             RenderPipelineManager.beginContextRendering -= FitShadowDistance;
 
             if (globalsConfigured)
@@ -863,8 +867,7 @@ namespace C3Rendering
                 }
 
                 cameraData[index].renderPostProcessing = settings.PostProcessingEnabled ||
-                    process.Settings.Current.RenderScalePercent < 100 && process.Settings.Current.Upscaler == C3Upscaler.Fsr &&
-                    FSRUtils.IsSupported();
+                    process.Graphics.UsesFsr(process.Settings.Current);
                 cameraData[index].stopNaN = true;
                 cameraData[index].dithering = true;
                 cameraData[index].antialiasing = AntialiasingMode.None;
@@ -897,8 +900,7 @@ namespace C3Rendering
                 if (cameraData[index] != null)
                 {
                     cameraData[index].renderPostProcessing = settings.PostProcessingEnabled ||
-                        process.Settings.Current.RenderScalePercent < 100 && process.Settings.Current.Upscaler == C3Upscaler.Fsr &&
-                        FSRUtils.IsSupported();
+                        process.Graphics.UsesFsr(process.Settings.Current);
                 }
             }
         }

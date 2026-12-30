@@ -9,11 +9,13 @@ local texts: { [string]: { [string]: string } } = ...
 texts.en["tournament-terrain.generator"] = "Tournament"
 texts.cs["tournament-terrain.generator"] = "Turnaj"
 texts.pl["tournament-terrain.generator"] = "Turniej"
+texts.ru["tournament-terrain.generator"] = "Турнир"
 texts.tu["tournament-terrain.generator"] = "Turnuva"
 texts.uk["tournament-terrain.generator"] = "Турнір"
 
 texts.en["tournament-terrain.shape"] = "Tournament"
 texts.cs["tournament-terrain.shape"] = "Turnajová"
 texts.pl["tournament-terrain.shape"] = "Turniejowa"
+texts.ru["tournament-terrain.shape"] = "Турнирные"
 texts.tu["tournament-terrain.shape"] = "Turnuva"
 texts.uk["tournament-terrain.shape"] = "Турнірні"

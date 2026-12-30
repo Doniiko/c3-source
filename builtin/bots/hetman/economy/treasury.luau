@@ -9,7 +9,17 @@ local Resource = Enums.ResourceKind
 local intel = require "@pkg/war/intel"
 local world = require "@pkg/world"
 type Amounts = { [C3ResourceKind]: number }
-local treasury = { operating = {} :: Amounts, income = {} :: Amounts, capital = {} :: Amounts }
+local treasury = {
+   operating = {} :: Amounts,
+   income = {} :: Amounts,
+   capital = {} :: Amounts,
+   -- The price of a first town centre (economy/build.refound). A town that
+   -- lost its centres and stores takes no wood in: without this much left
+   -- it can never build again, and its peasants stand to the match's end.
+   insurance = {} :: Amounts,
+}
+-- The insurance is kept from this minute: the opening needs its wood.
+local INSURED_MINUTE = 8
 local SAMPLE = 15
 local last = -math.huge
 local previous: Amounts = {}
@@ -108,9 +118,18 @@ function treasury.observe()
       treasury.income[kind] = flow
       local target =
          math.ceil(wages * horizon + flow * horizon + age * math.max(lot, supply[kind] or 0))
-      treasury.operating[kind] = if world.built(world.ROLE.center) > 0 then target else 0
+      local insured = if world.minutes >= INSURED_MINUTE then treasury.insurance[kind] or 0 else 0
+      treasury.operating[kind] = if world.built(world.ROLE.center) > 0
+         then math.max(target, insured)
+         else 0
       previous[kind] = stock
    end
+end
+
+-- The town lost its last centre: nothing is kept back from the next one.
+function treasury.release()
+   table.clear(treasury.operating)
+   table.clear(treasury.capital)
 end
 
 -- Production expected over a short horizon. The confidence factor prevents

@@ -190,7 +190,14 @@ function picture.think(inside_wall: ((Point) -> boolean)?)
    for _, entity in candidates do
       local fact = facts[entity.definition] or nil
       local strength = intel.force_of(fact)
-      if strength <= 0 or not picture.home(entity) then
+      -- In peace own ground ends at the border: a neighbour's soldiers on
+      -- theirs are no intruders, and going at them kills one's own.
+      if
+         strength <= 0
+         or not picture.home(entity)
+         or world.economy.peace and not world.own_side(entity, 0)
+         or not world.at_door(entity)
+      then
          continue
       end
       local soldier = {

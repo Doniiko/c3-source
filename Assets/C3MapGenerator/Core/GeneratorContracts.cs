@@ -47,10 +47,21 @@ namespace C3MapGenerator
     public sealed class MapParameters : IEquatable<MapParameters>
     {
         public const ulong DefaultSeed = 1393753992385309920UL;
+        // The most start points a map gets; a room with more playing seats
+        // has teammates share them.
+        public const int MaximumPlayers = 25;
+        // The most start points of every map but the one with the most, the
+        // sixteen of a Workshop mod's maps.
+        public const int UsualPlayers = 16;
+        private const string LargestShape = "classic/twenty-five";
+
+        // The most start points a map of these settings may have.
+        public static int MostStarts(IReadOnlyDictionary<string, string>? values) =>
+            values != null && values.TryGetValue("shape", out string? shape) && shape == LargestShape ? MaximumPlayers : UsualPlayers;
 
         public MapParameters(ulong seed, int players, IReadOnlyDictionary<string, string>? values = null)
         {
-            if (players <= 0 || players > 16)
+            if (players <= 0 || players > MaximumPlayers)
                 throw new ArgumentOutOfRangeException(nameof(players));
             Seed = seed;
             Players = players;

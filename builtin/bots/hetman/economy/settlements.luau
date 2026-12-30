@@ -16,6 +16,13 @@ local settlements = {}
 local SURVEY = 20
 local DISTRICT = 36
 local FRONT_MARGIN = 12
+-- A centre's price climbs three and four times with each: from this much
+-- wood and stone together the next one costs what a century's advance or
+-- three more diplomatic centres do, and pays back after the war is
+-- decided. Nothing is kept back for such a one: it is built once the
+-- stock pays it so many times over.
+local DEAR_PRICE = 14000
+local DEAR_TIMES = 2
 local surveyed = -math.huge
 local point: Point?
 local count = 0
@@ -183,8 +190,21 @@ function settlements.survey(cooling: (Point) -> boolean)
       point = if index then site(index, cooling) else nil
    end
    count = centers
-   if point then
+   local price, covered = 0, true
+   for _, cost in offer.costs do
+      price += cost.amount
+      covered = covered
+         and (world.stock[cost.kind] or 0) - (treasury.operating[cost.kind] or 0)
+            >= cost.amount * DEAR_TIMES
+   end
+   if point and price >= DEAR_PRICE then
+      for _, cost in offer.costs do
+         treasury.capital[cost.kind] = if covered then cost.amount else 0
+      end
+   elseif point then
       treasury.save_for(offer.costs, elapsed, levels.workforce)
+   end
+   if point then
       local paid = 1
       for _, cost in offer.costs do
          if cost.amount > 0 then

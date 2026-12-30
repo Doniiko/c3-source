@@ -71,10 +71,16 @@ namespace C3Replication
         internal event Action<Entity>? ReplicaRespawningInPlace;
         internal string? ProtocolFailure { get; private set; }
 
-        // Production recovers from an invalid record that touches a single
-        // replica (C3ReplicaRecovery); development builds and tests stop on
+        // A player recovers from an invalid record that touches a single
+        // replica (C3ReplicaRecovery), whatever the build's kind: friends
+        // play with a Development build. The editor and its tests stop on
         // any, so a bug surfaces.
-        internal bool RelaxedRecords { get; set; } = C3Runtime.C3Build.Kind == C3Runtime.C3BuildKind.Production;
+        internal bool RelaxedRecords { get; set; } =
+#if UNITY_EDITOR
+            false;
+#else
+            true;
+#endif
 
         // False for a replay or delayed stream, which has no server to ask.
         internal bool CanRequestResync

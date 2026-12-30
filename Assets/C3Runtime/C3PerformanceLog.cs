@@ -139,6 +139,10 @@ namespace C3Runtime
                 or System.ComponentModel.Win32Exception or System.Security.SecurityException)
             {
                 CpuPercent = null;
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+                // IL2CPP reads no process: Windows itself says the memory.
+                RssMb = C3Platform.ResidentBytes() / (1024d * 1024);
+#endif
             }
         }
 
@@ -272,6 +276,9 @@ namespace C3Runtime
         internal static bool IsGpuFrameTime(double milliseconds) =>
             milliseconds > 0 && milliseconds <= MaximumGpuFrameMilliseconds;
 
+        internal int WindowCount => window.Count;
+        // Garbage collections since the sample before.
+        internal int SampleCollections => sampleGc.G0;
         internal bool ReportDue => windowDuration >= ReportSeconds;
         internal void Suspend() => wasEligible = false;
 

@@ -163,7 +163,11 @@ namespace C3Bot
         public readonly List<(bool Error, string Text)> Logs = new();
         public readonly List<(string Kind, string Fields)> Reports = new();
         public readonly List<C3BotDrawing> Drawings = new();
+        // What the seat answers the players of its team: to whom, and what.
+        public readonly List<(uint Slot, string Answer)> Answers = new();
         public int Logged;
+        // What the script says of the parts of its think that failed.
+        public string? Broken;
 
         public void Clear()
         {
@@ -171,7 +175,9 @@ namespace C3Bot
             Logs.Clear();
             Reports.Clear();
             Drawings.Clear();
+            Answers.Clear();
             Logged = 0;
+            Broken = null;
         }
     }
 
@@ -225,8 +231,18 @@ namespace C3Bot
             Submit,
             Report,
             Log,
-            Draw
+            Draw,
+            Broken,
+            Answer
         }
+
+        // What a seat may answer a player's ping with (ui.ping.bot.<answer>),
+        // and how many answers one think may give.
+        private static readonly string[] Answers =
+        {
+            "attack", "after_peace", "defend", "home", "busy", "no_army", "too_strong", "unreachable", "done", "lost", "poor", "gave", "no_gifts"
+        };
+        private const int MaximumAnswers = 4;
 
         // What one row set may hold, and how far a circle and a placement
         // search reach: every query is bounded by construction.
@@ -552,6 +568,23 @@ namespace C3Bot
                     if (Outbox.Logged < C3LuaBot.MaximumCallLogLines) Outbox.Logs.Add((false, text));
                     else if (Outbox.Logged == C3LuaBot.MaximumCallLogLines) Outbox.Logs.Add((true, "(this call logs no more lines)"));
                     Outbox.Logged++;
+                    C3Luau.SetTop(stack, 0);
+                    return 0;
+                }
+                case Function.Broken:
+                {
+                    string text = C3Luau.Text(stack, 1) ?? throw new C3BotCallException("text must be a string.");
+                    Outbox.Broken = Outbox.Broken == null ? text : Outbox.Broken + "\n" + text;
+                    C3Luau.SetTop(stack, 0);
+                    return 0;
+                }
+                case Function.Answer:
+                {
+                    if (C3Luau.Type(stack, 1) != C3Luau.Number || C3Luau.ToNumber(stack, 1) is not (>= 1 and <= 255 and var to))
+                        throw new C3BotCallException("slot must be a player's slot.");
+                    string answer = C3Luau.Text(stack, 2) ?? throw new C3BotCallException("answer must be a string.");
+                    if (Array.IndexOf(Answers, answer) < 0) throw new C3BotCallException($"{answer} is no answer.");
+                    if (Outbox.Answers.Count < MaximumAnswers) Outbox.Answers.Add(((uint)to, answer));
                     C3Luau.SetTop(stack, 0);
                     return 0;
                 }
@@ -948,6 +981,9 @@ namespace C3Bot
                 int cell = Public.Grid.CellOf(at);
                 bool known = relation != C3BotRelation.Hostile || Preview == C3MapPreview.Full ||
                              cell < explored.Length && explored[cell] != 0;
+                // Another side under a truce, whose place stays as known as it was.
+                if (relation == C3BotRelation.Hostile && Index is { } relations && !relations.IsHostile((int)slot, (int)of))
+                    relation = C3BotRelation.Neutral;
                 starts[index] = new StartRow
                 {
                     X = known ? at.x : 0, Z = known ? at.y : 0, Slot = (int)of, Team = team, Relation = relation, Known = known,

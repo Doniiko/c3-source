@@ -59,6 +59,8 @@ namespace C3Presentation
             C3PeerSignals signals, CancellationToken cancellationToken) =>
             Task.FromResult<(IC3Room?, string?, bool)>((null, null, false));
 
+        public C3MatchRoomStanding? Standing(C3RememberedMatch match) => null;
+
         public void SetStatus(string status)
         {
         }
@@ -161,6 +163,12 @@ namespace C3Presentation
         public string? Key => null;
         public Uri? Coordinator => null;
         public IC3MatchServerPeers? Peers => null;
+        public C3CentralEvent? HostAdvice => null;
+        public C3HostAdviceView? HostAdviceFor(int self, int host, Func<C3CentralMember, int?> playerOf) => null;
+        public C3CentralEvent? Strengths => null;
+        public void AskStrengths() { }
+        public IReadOnlyDictionary<int, int> StrengthsFor(int self, int host, Func<C3CentralMember, int?> playerOf) =>
+            new Dictionary<int, int>();
         public bool HandsHost => false;
         public bool IsClosed => false;
         public C3RoomRemoval Removal => C3RoomRemoval.None;
@@ -188,6 +196,10 @@ namespace C3Presentation
                 name, password, C3NetworkProtocol.Version, install, offeredBots);
 
         public void KeepPassword(string password)
+        {
+        }
+
+        public void Continue(string room)
         {
         }
 

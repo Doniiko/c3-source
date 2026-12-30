@@ -70,10 +70,10 @@ namespace C3World
         {
             if (nameKey != null && (bot == null || !C3RosterCountry.IsValidNameKey(nameKey)))
                 throw new ArgumentException("Only a bot country has a name key, a short one.", nameof(nameKey));
-            if (slot is < 0 or > 15) throw new ArgumentOutOfRangeException(nameof(slot));
+            if (slot is < 0 or >= C3RosterCodec.MaximumCountries) throw new ArgumentOutOfRangeException(nameof(slot));
             if (nation.Id == null) throw new ArgumentOutOfRangeException(nameof(nation));
             if (team is < 0 or > 8) throw new ArgumentOutOfRangeException(nameof(team));
-            if (color is < 0 or > 15) throw new ArgumentOutOfRangeException(nameof(color));
+            if (color is < 0 or >= C3MercenaryPlayer.Color) throw new ArgumentOutOfRangeException(nameof(color));
             Slot = slot;
             Nation = nation;
             Team = team;
@@ -102,7 +102,7 @@ namespace C3World
     // Everything a new generated world needs, built by Custom Game or a LAN
     // room and consumed unchanged by authority genesis. Countries are the
     // active rows in slot order; the generator's player index is the position
-    // in this list, and player index k plays world slot k + 1. The setup holds
+    // in this list, and player index k plays world slot SlotOf(k). The setup holds
     // no secrets: the players and their credentials are the match roster.
     public sealed class C3MatchSetup
     {
@@ -170,7 +170,13 @@ namespace C3World
         // The map table's key the room's preview goes by.
         public const string PreviewKey = "map-preview";
 
-        public static PlayerSlotId SlotOf(int countryIndex) => new(checked((uint)countryIndex + 1));
+        // Slot k + 1, past the mercenaries' slot one further: that slot stays
+        // theirs, as recordings and saves hold it.
+        public static PlayerSlotId SlotOf(int countryIndex)
+        {
+            uint slot = checked((uint)countryIndex + 1);
+            return new PlayerSlotId(slot < C3MercenaryPlayer.Slot.Value ? slot : slot + 1);
+        }
 
         // Public command-line tokens, also stored as the setup list in match
         // metadata and remembered matches. Player items never belong here.
@@ -275,7 +281,7 @@ namespace C3World
                 {
                     C3MatchSlot slot = ordered[index];
                     if (slot.Slot != SlotOf(index).Value || slot.Nation is not { } nation)
-                        throw new FormatException("Generated slots must be consecutive from 1 and name their nations.");
+                        throw new FormatException("Generated slots must be consecutive from 1, without the mercenaries', and name their nations.");
                     countries[index] = new C3MatchCountry(index, nation, slot.Team, slot.Color, slot.Bot, slot.NameKey,
                         slot.RandomNation);
                     spawnPoints[index] = slot.SpawnPoint;
@@ -284,7 +290,7 @@ namespace C3World
                 C3MapPreview preview = map.Remove(PreviewKey, out string shown)
                     ? C3MatchArgument.ParseEnum<C3MapPreview>(shown) : C3MapPreview.Full;
                 return new C3MatchSetup(
-                    C3MapSettings.FromMap(map, countries.Length), countries,
+                    C3MapSettings.FromMap(map, Math.Min(countries.Length, MapParameters.MostStarts(map))), countries,
                     C3MatchRules.FromMap(input.Rules ?? new Dictionary<string, string>()),
                     Array.TrueForAll(spawnPoints, point => point == -1) ? null : spawnPoints, preview);
             }

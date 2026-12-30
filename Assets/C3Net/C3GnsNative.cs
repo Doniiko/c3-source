@@ -53,6 +53,9 @@ namespace C3Net
         public const int ConfigFakePacketJitterSendAvg = 53;
         public const int ConfigFakePacketJitterSendMax = 54;
         public const int ConfigFakePacketJitterSendPct = 55;
+        // Which ICE candidates a connection offers: relay only is 1.
+        public const int ConfigIceEnable = 104;
+        public const int IceEnableRelay = 1;
         public const int ConfigRecvBufferSize = 47;
         public const int ConfigRecvBufferMessages = 48;
 

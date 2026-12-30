@@ -11,6 +11,7 @@ local levels = require "@pkg/levels"
 local sight = require "@pkg/war/sight"
 local sea = require "@pkg/naval/sea"
 local opening = require "@pkg/opening"
+local picture = require "@pkg/war/picture"
 local enemies = require "@pkg/strategy/enemies"
 local posture = require "@pkg/strategy/posture"
 
@@ -19,6 +20,10 @@ export type Stance = string
 
 local strategy = {
    stance = "prepare" :: Stance,
+   -- The hour of the common attack (wave).
+   wave = false,
+   -- The main army is on an operation (strategy/goals).
+   out = false,
    -- Own field force over the enemies' estimate.
    odds = 1,
    -- The share of the field force the guard keeps, and its least.
@@ -236,6 +241,36 @@ local function adapt()
    strategy.plan, plan_since, outnumbered_since = to, now, nil
 end
 
+-- The waves: so long after the peace, and every so often after it, the whole
+-- army goes out, unless the enemy is at home or clearly stronger. The seats
+-- read one clock, so the allies of a side go together.
+local WAVE_AFTER = 60
+local WAVE_EVERY = 300
+local WAVE_LASTS = 200
+local WAVE_ARMY = 1200
+local WAVE_ODDS = 0.8
+local WAVE_ODDS_TEAM = 0.6
+local WAVE_WANTED = 0.7
+local WAVE_THREAT = 0.35
+-- Once out it takes this much more to call it off.
+local WAVE_KEEP = 0.8
+local function wave(): boolean
+   local since = world.seconds - math.max(strategy.peace_end, 480) - WAVE_AFTER
+   if since < 0 or strategy.water then
+      return false
+   end
+   -- An army on its way or in its fight is not turned round by the clock.
+   if since % WAVE_EVERY >= WAVE_LASTS and not (strategy.wave and strategy.out) then
+      return false
+   end
+   local odds = if world.ally_count > 0 then WAVE_ODDS_TEAM else WAVE_ODDS
+   local keep = if strategy.wave then WAVE_KEEP else 1
+   return levels.late_share > 0
+      and sight.own >= WAVE_ARMY * keep
+      and strategy.odds >= odds * keep
+      and picture.intruding * keep < sight.own * WAVE_THREAT
+end
+
 local function stance_for(active: posture.Posture): Stance
    if world.seconds < strategy.peace_end then
       return "prepare"
@@ -298,7 +333,13 @@ function strategy.think(momentum: number?)
    local held = strategy.plan == "boom"
       and world.seconds < first_push(plan)
       and not (sight.enemy > 0 and strategy.odds >= BOOM_AHEAD * LEVEL_SCALE)
+   local waving = wave()
+   if waving ~= strategy.wave then
+      strategy.wave = waving
+      c3.report("wave-out", { on = waving, odds = strategy.odds, own = math.round(sight.own) })
+   end
    local active: posture.Posture = posture.think {
+      wave = waving,
       plan = strategy.plan,
       held = held,
       peace_end = strategy.peace_end,
@@ -321,6 +362,10 @@ function strategy.think(momentum: number?)
    strategy.wanted = WANTED[stance]
    if push and stance == "attack" then
       strategy.wanted = math.min(strategy.wanted, push_odds)
+   end
+
+   if waving then
+      strategy.wanted = math.min(strategy.wanted, WAVE_WANTED)
    end
 
    local base_guard = GUARD_BY_POSTURE[active] or 0.12

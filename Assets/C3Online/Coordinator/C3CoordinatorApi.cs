@@ -55,11 +55,22 @@ namespace C3Lobby
     internal static class C3CoordinatorApi
     {
         internal static readonly HttpClient Http = new(
-            new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }
+            Handler()
         )
         {
             Timeout = TimeSpan.FromSeconds(15),
         };
+
+        private static HttpClientHandler Handler()
+        {
+            var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+            if (C3Build.Server is { } pin)
+                // Mono gives no usable address in the request here. The coordinator's
+                // own certificate is no authority's; another coordinator's must be.
+                handler.ServerCertificateCustomValidationCallback = (_, certificate, _, errors) =>
+                    pin.Trusts(certificate?.RawData) || errors == System.Net.Security.SslPolicyErrors.None;
+            return handler;
+        }
 
         // The coordinator token, on every request to the coordinator (never logged).
         internal const string TokenHeader = "X-C3-Coordinator-Token";
@@ -96,7 +107,7 @@ namespace C3Lobby
             return root.Uri;
         }
 
-        internal static Uri Endpoint(Uri server, string path) => new(Root(server), "api/" + path);
+        internal static Uri Endpoint(Uri server, string path) => new(Root(C3Build.Server?.Secure(server) ?? server), "api/" + path);
 
         // coordinatorToken: the process's coordinatorToken setting; empty
         // sends none.

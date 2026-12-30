@@ -61,17 +61,17 @@ namespace C3Runtime
     {
         // The land and sea carried on past the map's edge (C3EdgeWorld).
         // Off, the map ends in a plain square.
-        public static readonly C3Enhancement EdgeWorld = new("edge_world", @default: true);
+        public static readonly C3Enhancement EdgeWorld = new("edge_world", @default: false);
 
-        // Unseen land under drifting clouds (C3Tone.shader); off, the
-        // original's black.
-        public static readonly C3Enhancement FogClouds = new("fog_clouds", @default: true);
+        // Unseen land under drifting clouds (C3Tone.shader); off, as by
+        // default, the original's black.
+        public static readonly C3Enhancement FogClouds = new("fog_clouds", @default: false);
 
         // Map trees, grass and bushes sway in the map's wind, and cannonballs
         // shake the trees they pass (C3TreeSway.hlsl, C3TreeShakes). Low
         // keeps the original's still vegetation.
         public static readonly C3Enhancement TreeSway =
-            new("tree_sway", @default: true, low: false, medium: true, high: true);
+            new("tree_sway", @default: false, low: false, medium: true, high: true);
 
         // A soft shadow under every unit where it meets the ground
         // (C3ContactShadowSystem). Cheap enough for Medium; Low keeps the
@@ -79,26 +79,34 @@ namespace C3Runtime
         public static readonly C3Enhancement ContactShadows =
             new("contact_shadows", @default: false, low: false, medium: true, high: true);
 
+        // Units in the sun's shadow map. Drawing every soldier a second time
+        // is most of what shadows cost in a large battle (4 of 6 ms on a GTX
+        // 1650), so Medium keeps the shadows of buildings and trees only and
+        // leaves units their contact shadows. On by default: settings saved
+        // before it look as they did. Low casts no shadows at all.
+        public static readonly C3Enhancement UnitShadows =
+            new("unit_shadows", @default: true, low: true, medium: false, high: true);
+
         // Musket and cannon shots briefly light the ground and troops around
         // them. Low leaves it off for the weakest GPUs.
         public static readonly C3Enhancement ShotLight =
             new("shot_light", @default: false, low: false, medium: true, high: true);
 
         public static readonly C3Enhancement Precipitation =
-            new("precipitation", @default: true, low: false, medium: true, high: true);
+            new("precipitation", @default: false, low: false, medium: true, high: true);
 
         // Foam trails behind moving ships and splashes where shots hit the
         // water (C3WakeFoam, C3WaterSplashes). Cheap enough for every preset but the lowest.
         public static readonly C3Enhancement Wakes =
-            new("wakes", @default: true, low: false, medium: true, high: true);
+            new("wakes", @default: false, low: false, medium: true, high: true);
 
         // A storm's strikes flash the scene and draw their bolts (C3Lightning).
         // No preset sets it: a player who turned it off for flashing light
         // keeps it off whatever preset they pick.
-        public static readonly C3Enhancement LightningFlashes = new("lightning_flashes", @default: true);
+        public static readonly C3Enhancement LightningFlashes = new("lightning_flashes", @default: false);
 
         // Every enhancement, in the order the section lists them.
         public static readonly IReadOnlyList<C3Enhancement> All =
-            new[] { EdgeWorld, FogClouds, ContactShadows, TreeSway, ShotLight, Precipitation, LightningFlashes, Wakes };
+            new[] { EdgeWorld, FogClouds, UnitShadows, ContactShadows, TreeSway, ShotLight, Precipitation, LightningFlashes, Wakes };
     }
 }

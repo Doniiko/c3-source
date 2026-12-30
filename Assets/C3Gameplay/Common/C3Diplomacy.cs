@@ -49,6 +49,24 @@ namespace C3Gameplay
             }
             return true;
         }
+
+        // Every slot IsHostile names an enemy of the source, read in one go:
+        // slots 1-64 as bits, and slot 0.
+        public void HostileTo(uint sourceSlot, out ulong players, out bool neutral)
+        {
+            players = ulong.MaxValue;
+            neutral = sourceSlot != 0;
+            for (int index = 0; index < masks.Length; index++)
+            {
+                C3DiplomacyMask mask = masks[index];
+                if (mask.PlayerSlot != sourceSlot) continue;
+                players = mask.EnemyMask;
+                neutral = false;
+                break;
+            }
+
+            if (sourceSlot is >= 1 and <= 64) players &= ~(1UL << (int)(sourceSlot - 1));
+        }
     }
 
     public static class C3Diplomacy

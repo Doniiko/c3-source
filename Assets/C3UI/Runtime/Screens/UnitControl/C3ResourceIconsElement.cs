@@ -13,6 +13,7 @@ using C3UI.Assets;
 using C3UI.Controls;
 using C3UI.Controls.Hud;
 using C3UI.Controls.UnitControl;
+using C3UI.Localization;
 
 namespace C3UI.Screens.UnitControl
 {
@@ -44,15 +45,20 @@ namespace C3UI.Screens.UnitControl
 
     // A building's HUD column: its bottom middle as a viewport fraction (y
     // down), over a mine's deposit icon when overDeposit. From there up: its
-    // HP bar (Health, -1 for none, BarSize as viewport fractions), a mine's
+    // HP bar (Health, -1 for none, BarSize as viewport fractions), what a
+    // storage takes in (tenths a second by kind, -1 for one it does not
+    // take), a mine's
     // count (peasants inside, coming, seats; no seats is no count), then its
     // status badge (C3StatusBadge.Entity). Size scales the count and the badge
     // with the camera's distance; the bar keeps the original's pixels.
     public readonly struct C3BuildingHud : IEquatable<C3BuildingHud>
     {
         public C3BuildingHud(Vector2 bottom, ulong entity, bool overDeposit, Vector2 barSize, float size,
-            float health = -1f, byte inside = 0, byte coming = 0, byte seats = 0)
+            float health = -1f, byte inside = 0, byte coming = 0, byte seats = 0, int food = -1, int wood = -1, int stone = -1)
         {
+            Food = food;
+            Wood = wood;
+            Stone = stone;
             Size = size;
             Base = bottom;
             Entity = entity;
@@ -73,19 +79,28 @@ namespace C3UI.Screens.UnitControl
         public byte Inside { get; }
         public byte Coming { get; }
         public byte Seats { get; }
+        public int Food { get; }
+        public int Wood { get; }
+        public int Stone { get; }
+        public bool HasIncome => Food >= 0 || Wood >= 0 || Stone >= 0;
 
         public C3BuildingHud WithHealth(float health) =>
-            new(Base, Entity, OverDeposit, BarSize, Size, health, Inside, Coming, Seats);
+            new(Base, Entity, OverDeposit, BarSize, Size, health, Inside, Coming, Seats, Food, Wood, Stone);
 
         public C3BuildingHud WithCount(byte inside, byte coming, byte seats) =>
-            new(Base, Entity, OverDeposit, BarSize, Size, Health, inside, coming, seats);
+            new(Base, Entity, OverDeposit, BarSize, Size, Health, inside, coming, seats, Food, Wood, Stone);
+
+        public C3BuildingHud WithIncome(int food, int wood, int stone) =>
+            new(Base, Entity, OverDeposit, BarSize, Size, Health, Inside, Coming, Seats, food, wood, stone);
 
         public bool Equals(C3BuildingHud other) =>
             Base == other.Base && Entity == other.Entity && OverDeposit == other.OverDeposit && BarSize == other.BarSize &&
-            Size == other.Size && Health == other.Health && Inside == other.Inside && Coming == other.Coming && Seats == other.Seats;
+            Size == other.Size && Health == other.Health && Inside == other.Inside && Coming == other.Coming && Seats == other.Seats &&
+            Food == other.Food && Wood == other.Wood && Stone == other.Stone;
     }
 
-    public enum C3StatusBadgeKind : byte { Research, Production, Transport }
+    // Idle: a building that trains an army trains nothing.
+    public enum C3StatusBadgeKind : byte { Research, Production, Transport, Idle }
 
     // What a building or transport the viewer may inspect is doing, at the
     // top of its column (C3BuildingHud):
@@ -162,6 +177,8 @@ namespace C3UI.Screens.UnitControl
         // A live view of the presentation system's list: read it when
         // Changed fires or while drawing that frame, never keep it.
         public NativeArray<C3ResourceIcon>.ReadOnly Icons { get; internal set; }
+        // Counts up whenever Icons or the atlas holds something else.
+        public int IconsVersion { get; internal set; }
         // Live views as Icons is.
         public NativeArray<C3BuildingHud>.ReadOnly Huds { get; internal set; }
         public NativeArray<C3StatusBadge>.ReadOnly Badges { get; internal set; }
@@ -187,6 +204,7 @@ namespace C3UI.Screens.UnitControl
         private NativeList<Vertex> vertices = new(Allocator.Persistent);
         private NativeList<ushort> indices = new(Allocator.Persistent);
         private readonly List<MineCount> counts = new();
+        private readonly List<IncomeRow> incomes = new();
         // Count strings by value, made once each and shared by the badges.
         private readonly string?[] insideTexts = new string?[byte.MaxValue + 1];
         private readonly string?[] comingTexts = new string?[byte.MaxValue + 1];
@@ -196,14 +214,21 @@ namespace C3UI.Screens.UnitControl
         private readonly Dictionary<ulong, int> badgeOf = new();
         // The HP bars to draw: panel rectangles and how full.
         private readonly List<(Rect Box, float Health)> bars = new();
+        private readonly List<(Rect Box, float Health)> paintedBars = new();
+        private Rect paintedRect;
+        private float paintedScale;
+        private int paintedIcons = -1;
         // Panel units between two parts of a column, and between a mine's
         // deposit icon's disc and its count, scaled with the HUD.
         private const float StackGap = 4f;
         private const float IconGap = 6f;
         private readonly Dictionary<int, string> numberTexts = new();
 
-        public C3ResourceIconsElement(C3ResourceIconState state, C3UiScale uiScale, C3UiAssetProvider assets)
+        private readonly C3UiText text;
+
+        public C3ResourceIconsElement(C3ResourceIconState state, C3UiScale uiScale, C3UiAssetProvider assets, C3UiText text)
         {
+            this.text = text;
             this.state = state;
             this.uiScale = uiScale;
             AssetProvider = assets;
@@ -230,20 +255,17 @@ namespace C3UI.Screens.UnitControl
             if (indices.IsCreated) indices.Dispose();
         }
 
-        private void Refresh()
-        {
-            MarkDirtyRepaint();
-            PlaceCounts();
-        }
+        private void Refresh() => PlaceCounts();
 
-        // Each building's column from its bottom up: its HP bar, a mine's
-        // count, its status badge, a gap apart. Text changes only when a
+        // Each building's column from its bottom up: its HP bar, a storage's
+        // income, a mine's count, its status badge, a gap apart. Text changes only when a
         // value does.
         private void PlaceCounts()
         {
             Rect destination = contentRect;
             int usedCounts = 0;
             int usedBadges = 0;
+            int usedIncomes = 0;
             bars.Clear();
             if (destination.width > 0f && destination.height > 0f)
             {
@@ -264,6 +286,17 @@ namespace C3UI.Screens.UnitControl
                         float height = hud.BarSize.y * destination.height;
                         bars.Add((new Rect(x - Mathf.Round(width * .5f), y - height, width, height), hud.Health));
                         y -= height + StackGap * sized;
+                    }
+                    if (hud.HasIncome)
+                    {
+                        if (usedIncomes == incomes.Count)
+                        {
+                            incomes.Add(new IncomeRow(this));
+                            Add(incomes[usedIncomes]);
+                        }
+                        IncomeRow income = incomes[usedIncomes++];
+                        income.Show(hud, x, y, sized);
+                        y = income.Top - StackGap * sized;
                     }
                     if (hud.Seats > 0)
                     {
@@ -287,7 +320,26 @@ namespace C3UI.Screens.UnitControl
             }
             for (int index = usedCounts; index < counts.Count; index++) counts[index].Hide();
             for (int index = usedBadges; index < badges.Count; index++) badges[index].Hide();
+            for (int index = usedIncomes; index < incomes.Count; index++) incomes[index].Hide();
+            // This layer paints only the deposit icons and the HP bars.
+            float iconScale = C3HudLayout.Scale(uiScale, destination.width, destination.height);
+            if (state.IconsVersion == paintedIcons && destination == paintedRect && iconScale.Equals(paintedScale) &&
+                SameBars()) return;
+            paintedIcons = state.IconsVersion;
+            paintedRect = destination;
+            paintedScale = iconScale;
+            paintedBars.Clear();
+            paintedBars.AddRange(bars);
             MarkDirtyRepaint();
+        }
+
+        private bool SameBars()
+        {
+            if (bars.Count != paintedBars.Count) return false;
+            for (int index = 0; index < bars.Count; index++)
+                if (bars[index].Box != paintedBars[index].Box || !bars[index].Health.Equals(paintedBars[index].Health))
+                    return false;
+            return true;
         }
 
         // The world overlay never takes the pointer: clicks, the middle-button
@@ -351,7 +403,8 @@ namespace C3UI.Screens.UnitControl
             private readonly C3ResourceIconsElement owner;
             private readonly VisualElement main = new() { pickingMode = PickingMode.Ignore };
             private readonly C3Image icon = Image("c3-status-badge-icon");
-            private readonly C3UnitMeter meter = new() { Framed = true };
+            private readonly VisualElement meter = new();
+            private readonly VisualElement fill = new() { usageHints = UsageHints.DynamicTransform };
             private readonly Label queued = new() { pickingMode = PickingMode.Ignore };
             private readonly C3Image repeat = Image("c3-status-badge-repeat");
             private readonly C3Image stall = Image("c3-status-badge-stall");
@@ -367,9 +420,12 @@ namespace C3UI.Screens.UnitControl
                 this.owner = owner;
                 pickingMode = PickingMode.Ignore;
                 AddToClassList("c3-status-badge");
-                Add(new C3MaterialFrame { Material = "tooltip", pickingMode = PickingMode.Ignore });
+                AddToClassList("c3-hud-plate");
                 main.AddToClassList("c3-status-badge-main");
                 main.Add(icon);
+                meter.AddToClassList("c3-status-badge-meter");
+                fill.AddToClassList("c3-status-badge-fill");
+                meter.Add(fill);
                 main.Add(meter);
                 Add(main);
                 queued.AddToClassList("c3-status-badge-queued");
@@ -419,9 +475,13 @@ namespace C3UI.Screens.UnitControl
                     bool transport = badge.Kind == C3StatusBadgeKind.Transport;
                     Display(main, !transport);
                     icon.Source = Source(badge.Icon);
-                    meter.Value = badge.Progress / 100f;
-                    Display(queued, !transport && badge.Queued > 1);
-                    if (badge.Queued > 1) queued.text = owner.Number(badge.Queued, "x");
+                    // Moved, not laid out: dozens of buildings train at once.
+                    fill.style.scale = new Scale(new Vector2(badge.Progress / 100f, 1f));
+                    bool idle = badge.Kind == C3StatusBadgeKind.Idle;
+                    EnableInClassList("c3-status-badge-idle", idle);
+                    Display(meter, !idle);
+                    Display(queued, idle || !transport && badge.Queued > 0);
+                    queued.text = owner.Number(badge.Queued);
                     Display(repeat, !transport && badge.Repeat);
                     Display(stall, !transport && badge.StallIcon >= 0);
                     stall.Source = Source(badge.StallIcon);
@@ -505,6 +565,7 @@ namespace C3UI.Screens.UnitControl
                     return text + " " + badge.Inside + (badge.Coming > 0 ? "+" + badge.Coming : string.Empty) +
                         "/" + badge.Seats;
                 }
+                if (badge.Kind == C3StatusBadgeKind.Idle) return text + " 0";
                 text += " " + Source(badge.Icon) + " " + badge.Progress + "%";
                 if (badge.Queued > 1) text += " x" + badge.Queued;
                 if (badge.Repeat) text += " repeat";
@@ -527,6 +588,13 @@ namespace C3UI.Screens.UnitControl
                 if (count.Shown) yield return count.Text;
         }
 
+        // What each shown storage takes in, in badge order.
+        internal IEnumerable<string> IncomeTexts()
+        {
+            foreach (IncomeRow income in incomes)
+                if (income.Shown) yield return income.Text;
+        }
+
         // The shown counts' frame and peasant art that does not resolve.
         internal IEnumerable<string> MissingCountArt()
         {
@@ -534,6 +602,96 @@ namespace C3UI.Screens.UnitControl
                 if (count.Shown)
                     foreach (C3Image image in count.Query<C3Image>().ToList())
                         if (image.Source.Length != 0 && !image.Resolves()) yield return image.Source;
+        }
+
+        // The resources a storage takes, each with how much comes in a second.
+        private sealed class IncomeRow : VisualElement
+        {
+            private readonly C3ResourceIconsElement owner;
+            // Wood, stone and food, as the original's storages list them.
+            private readonly (C3Image Icon, Label Rate, Label Unit)[] parts;
+            private readonly int[] shownTenths = { int.MinValue, int.MinValue, int.MinValue };
+
+            public float Top { get; private set; }
+
+            public IncomeRow(C3ResourceIconsElement owner)
+            {
+                this.owner = owner;
+                RegisterCallback<GeometryChangedEvent>(change =>
+                {
+                    if (!Mathf.Approximately(change.oldRect.height, change.newRect.height)) owner.PlaceCounts();
+                });
+                AddToClassList("c3-mine-count");
+                AddToClassList("c3-income");
+                AddToClassList("c3-hud-plate");
+                parts = new[] { Part("2"), Part("3"), Part("1") };
+                IgnorePointer(this);
+            }
+
+            private (C3Image, Label, Label) Part(string resource)
+            {
+                var icon = new C3Image
+                {
+                    Source = "hud-material://icons.res." + resource, BackgroundSize = C3BackgroundSize.Contain
+                };
+                icon.AddToClassList("c3-income-icon");
+                var rate = new Label();
+                var unit = new Label();
+                C3UiText.ApplyKey(unit, "ui.hud.per_second", "/s", owner.text);
+                unit.AddToClassList("c3-income-unit");
+                Add(icon);
+                Add(rate);
+                Add(unit);
+                return (icon, rate, unit);
+            }
+
+            public bool Shown { get; private set; }
+
+            public string Text { get; private set; } = string.Empty;
+
+            // Its bottom middle at x, y, scaled up from there.
+            public void Show(C3BuildingHud hud, float x, float y, float scale)
+            {
+                bool changed = Set(0, hud.Wood);
+                changed |= Set(1, hud.Stone);
+                changed |= Set(2, hud.Food);
+                if (changed)
+                {
+                    Text = string.Empty;
+                    for (int part = 0; part < parts.Length; part++)
+                        if (shownTenths[part] >= 0) Text += (Text.Length > 0 ? " " : string.Empty) + parts[part].Rate.text;
+                }
+                Top = y - (float.IsNaN(layout.height) ? 0f : layout.height) * scale;
+                style.left = x;
+                style.top = y;
+                style.scale = new Scale(new Vector2(scale, scale));
+                if (Shown) return;
+                Shown = true;
+                style.display = DisplayStyle.Flex;
+            }
+
+            // Whole from ten a second up: below it a tenth is a worker.
+            private bool Set(int part, int tenths)
+            {
+                if (shownTenths[part] == tenths) return false;
+                shownTenths[part] = tenths;
+                DisplayStyle display = tenths >= 0 ? DisplayStyle.Flex : DisplayStyle.None;
+                parts[part].Icon.style.display = display;
+                parts[part].Rate.style.display = display;
+                parts[part].Unit.style.display = display;
+                if (tenths < 0) return true;
+                parts[part].Rate.text = tenths >= 100 || tenths % 10 == 0 ? owner.Number((tenths + 5) / 10)
+                    : (tenths / 10f).ToString("0.0", CultureInfo.InvariantCulture);
+                parts[part].Rate.EnableInClassList("c3-income-none", tenths == 0);
+                return true;
+            }
+
+            public void Hide()
+            {
+                if (!Shown) return;
+                Shown = false;
+                style.display = DisplayStyle.None;
+            }
         }
 
         // 'N', then '+K' in the HUD's queued colour while peasants walk in,
@@ -560,7 +718,7 @@ namespace C3UI.Screens.UnitControl
                 });
                 pickingMode = PickingMode.Ignore;
                 AddToClassList("c3-mine-count");
-                Add(new C3MaterialFrame { Material = "tooltip", pickingMode = PickingMode.Ignore });
+                AddToClassList("c3-hud-plate");
                 coming.AddToClassList("c3-mine-count-coming");
                 // The idle-peasants status art, the HUD's peasant.
                 var peasant = new C3Image

@@ -38,18 +38,18 @@ namespace C3Scripting
             Point(at, string.Empty);
         }
 
-        // The same with the button ("left" or "right") held.
+        // The same with the button ("left", "right" or "middle") held.
         [C3ScriptFunction("input.point")]
         private void Point(float2 at, string button)
         {
             Staged("input.point");
-            if (button is not ("" or "left" or "right")) throw new C3LuaException($"input.point: no button is named {button}.");
+            if (button is not ("" or "left" or "right" or "middle")) throw new C3LuaException($"input.point: no button is named {button}.");
             Camera screen = view.Screen() is { } camera && camera != null
                 ? camera
                 : throw new C3LuaException("This match shows no screen to point at.");
             float height = view.Rig() is { Ground: { } ground } ? ground.Height(at.x, at.y) : 0f;
             Vector2 position = screen.WorldToScreenPoint(new Vector3(at.x, height, at.y));
-            Driver().Pointer(position, button == "left", button == "right");
+            Driver().Pointer(position, button == "left", button == "right", middle: button == "middle");
             pressedAt = button.Length > 0 ? position : null;
         }
 

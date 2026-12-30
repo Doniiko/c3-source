@@ -370,7 +370,7 @@ namespace C3Scripting
                         _ => "<value>"
                     });
                 }
-                Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "A {0} script: {1}", kind, text);
+                C3Runtime.C3PlainLog.Write("A {0} script: {1}", kind, text);
                 return 0;
             });
         }

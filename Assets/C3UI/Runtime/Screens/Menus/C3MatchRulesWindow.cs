@@ -28,10 +28,10 @@ namespace C3UI.Screens.Menu
         private static readonly string[][] Columns =
         {
             new[] { "peace-time", "resources", "starting-units", "cannons", "century", "balloon", "mortars", "fleet",
-                "paid-walls", "unreachable-construction", "squads-in-ships", "patrol", "capture", "capture-outcome", "downloads",
+                "paid-walls", "unreachable-construction", "squads-in-ships", "patrol", "capture", "capture-outcome",
                 "time-of-day", "day-cycle", "weather", "weather-strength" },
-            new[] { "market-dip", "resource-transfers", "shortages", "limit", "victory", "time-limit", "defeat", "game-speed",
-                "adjustable-speed", "pauses", "start-paused", "cheats", "helpers", "hide-names", "hide-scores", "spectator-view" }
+            new[] { "market-dip", "resource-transfers", "treaties", "shortages", "limit", "victory", "time-limit", "defeat", "game-speed",
+                "adjustable-speed", "auto-speed", "auto-speed-floor", "pauses", "start-paused", "cheats", "helpers", "hide-names", "hide-scores", "spectator-view" }
         };
 
         // rules: null when the match's rules are unknown, which leaves the

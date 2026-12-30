@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using C3Bot;
 using C3MapGenerator;
+using C3Runtime;
 using C3World;
 using C3Net;
 using Debug = UnityEngine.Debug;
@@ -365,10 +366,24 @@ namespace C3Lobby
         public void SetSpectator(bool spectating) =>
             Send(C3LobbySetSpectatorCodec.Packet(new C3LobbySetSpectator(spectating)));
 
+        // Fully ready when an addon this player had to get took its ready back.
+        private bool fullyReadyBeforeAddons;
+
+        /// <summary>The room's addons load here now: a fully ready player is so again.</summary>
+        public void AddonsLoaded()
+        {
+            if (!fullyReadyBeforeAddons || Room == null || C3RoomAddon.Held(Room.Addons, install.Addons) == null) return;
+            fullyReadyBeforeAddons = false;
+            if (Self is { IsHost: false, Ready: false } me && Room.Seats[me.Seat].Plays) SetReady(true, fully: true);
+        }
+
         // Ready for the save the room continues, as this joiner saw it.
-        public void SetReady(bool ready, bool fully = false) =>
+        public void SetReady(bool ready, bool fully = false)
+        {
+            fullyReadyBeforeAddons = false;
             Send(C3LobbySetReadyCodec.Packet(new C3LobbySetReady(ready, ready ? wanted?.Digest : null, fully,
                 ready && Room is { Addons: { Count: > 0 } addons } ? C3RoomAddon.Held(addons, install.Addons) : null)));
+        }
 
         // Plays this empty seat of the room's save instead of its own.
         public void TakeSeat(int seat) => Send(C3LobbyTakeSeatCodec.Packet(seat));
@@ -643,10 +658,18 @@ namespace C3Lobby
                     Room = state.Snapshot;
                     Player = state.Recipient;
                     // An addon change asks nobody again on the host: a ready
-                    // joiner that no longer holds the room's addons as its
-                    // server does takes its own ready back, to download them.
-                    if (Self is { IsHost: false, Ready: true } && C3RoomAddon.Held(Room.Addons, install.Addons) == null)
+                    // joiner that has no copy of one of the room's addons as
+                    // its server holds it takes its own ready back, to
+                    // download it. Copies that are here load right after this
+                    // (C3AddonNeeds.Pin), and the ready stays.
+                    if (Self is { IsHost: false, Ready: true } ready && C3RoomAddon.Held(Room.Addons, install.Addons) == null &&
+                        C3AddonNeeds.Unmet(install, Room.Addons.Where(addon => addon.Version.Length != 0)
+                            .Select(addon => new C3AddonNeed(addon.Id, addon.Version))).Count != 0)
+                    {
+                        bool fully = ready.FullyReady;
                         SetReady(false);
+                        fullyReadyBeforeAddons = fully;
+                    }
                     // A controller that lost control takes its save along; one
                     // whose server has it all and continues it is done sending.
                     pickTaken |= sent != null && Room.SavePending;

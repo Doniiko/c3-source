@@ -149,7 +149,7 @@ namespace C3World
             if (players > limit.Maximum)
             {
                 var arguments = new Dictionary<string, string> { ["shape"] = label, ["maximum"] = Text(limit.Maximum!.Value) };
-                if (limiting == null && generator.MoreStarts.Count > 0)
+                if (players <= MapParameters.UsualPlayers && generator.MoreStarts.Count > 0)
                     arguments[MoreStartsArgument] = string.Join(",", generator.MoreStarts.Select(addon => addon.Id));
                 return new GeneratorRefusal("ui.map.limit.players_maximum", arguments);
             }

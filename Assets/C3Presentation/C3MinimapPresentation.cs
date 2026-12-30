@@ -45,6 +45,11 @@ namespace C3Presentation
         private IReadOnlyDictionary<uint, string>? missionSideNames;
         private readonly Vector2[] cameraFrame = new Vector2[4];
         private NativeParallelHashMap<uint, int> participantColors;
+        // How each owner stands to the player, while the setting shows it.
+        private NativeParallelHashMap<uint, C3Relation> relations;
+        private string shownRelations = string.Empty;
+        private float nextRelations;
+        private const float RelationSeconds = 0.5f;
         private World? world;
         private C3ClientSession? client;
         private IReadOnlyList<WorldParticipant> participants = Array.Empty<WorldParticipant>();
@@ -120,6 +125,7 @@ namespace C3Presentation
                 None = new[] { ComponentType.ReadOnly<C3Interior>(), ComponentType.ReadOnly<C3PredictedSite>() }
             });
 
+            relations = new NativeParallelHashMap<uint, C3Relation>(math.max(1, participants.Count), Allocator.Persistent);
             foreach (WorldParticipant participant in participants)
             {
                 participantColors.Add(participant.SlotId.Value, participant.Color);
@@ -323,6 +329,11 @@ namespace C3Presentation
                 return;
             }
 
+            if (Time.time >= nextRelations)
+            {
+                nextRelations = Time.time + RelationSeconds;
+                RefreshRelations();
+            }
             borderMarkers.Clear();
             if (world.GetExistingSystemManaged<C3PeaceBorderSystem>() is { Shown: true } borders)
             {
@@ -360,6 +371,33 @@ namespace C3Presentation
             state.Objects = markers.AsArray().AsReadOnly();
             state.NotifyChanged(C3MinimapLayers.PeaceBorders | C3MinimapLayers.Objects);
             deposits!.Refresh();
+        }
+
+        // The player list's marks follow the setting and the diplomacy, which
+        // a treaty or a mission changes.
+        private void RefreshRelations()
+        {
+            uint own = client?.Players.PrimarySlot.Value ?? 0;
+            bool shows = process!.Settings.Current.RelationMarks && own != 0 && client!.IsEditorMode == false &&
+                participantColors.ContainsKey(own);
+            string found = string.Empty;
+            relations.Clear();
+            if (shows)
+            {
+                EntityManager manager = world!.EntityManager;
+                foreach (WorldParticipant participant in participants)
+                {
+                    if (C3MatchRoster.IsNeutral(participant)) continue;
+                    uint slot = participant.SlotId.Value;
+                    C3Relation relation = slot == own ? C3Relation.Own
+                        : C3Gameplay.C3Diplomacy.IsHostile(manager, own, slot) ? C3Relation.Enemy : C3Relation.Ally;
+                    relations.TryAdd(slot, relation);
+                    found += slot + ":" + (int)relation + ",";
+                }
+            }
+            if (found == shownRelations) return;
+            shownRelations = found;
+            ShowPlayers();
         }
 
         private void RefreshOverlay()
@@ -645,6 +683,7 @@ namespace C3Presentation
             participants = countries;
             client.Players.RosterChanged += ShowPlayers;
             client.Players.ResultsChanged += ShowPlayers;
+            client.Control.TreatiesChanged += ShowTraitors;
             ShowPlayers();
         }
 
@@ -665,6 +704,17 @@ namespace C3Presentation
             ShowPlayers();
         }
 
+        private string shownTraitors = string.Empty;
+
+        // The list is drawn anew only as a mark comes or goes.
+        private void ShowTraitors(C3TreatyState treaties)
+        {
+            string marked = string.Join(",", treaties.Traitors.Select(traitor => traitor.Slot));
+            if (marked == shownTraitors) return;
+            shownTraitors = marked;
+            ShowPlayers();
+        }
+
         private void ShowPlayers()
         {
             if (state == null || client == null) return;
@@ -675,12 +725,16 @@ namespace C3Presentation
             foreach (WorldParticipant participant in participants)
                 if (participant.SlotId == client.Players.PrimarySlot) state.OwnColor = participant.Color;
             state.SetPlayers(PlayerRows(text!, replayCountries ?? participants, client.Roster, client.Players.Results, shownScores,
-                process!.Settings.Current, missionSideNames));
+                process!.Settings.Current, missionSideNames, client.Control.Treaties, Relation));
         }
+
+        private C3Relation Relation(uint slot) =>
+            relations.IsCreated && relations.TryGetValue(slot, out C3Relation relation) ? relation : C3Relation.None;
 
         internal static IReadOnlyList<C3MinimapPlayer> PlayerRows(C3UI.Localization.C3UiText text, IReadOnlyList<WorldParticipant> participants,
             C3RosterView roster, IReadOnlyList<C3PlayerResultEntry> results, C3PlayerScores? scores,
-            C3SettingsValues settings, IReadOnlyDictionary<uint, string>? missionSideNames = null)
+            C3SettingsValues settings, IReadOnlyDictionary<uint, string>? missionSideNames = null,
+            C3TreatyState? treaties = null, Func<uint, C3Relation>? relations = null)
         {
             var players = new List<C3MinimapPlayer>(participants.Count);
             // The original marks the host online only.
@@ -694,6 +748,8 @@ namespace C3Presentation
                 string name = !string.IsNullOrEmpty(missionName)
                     ? missionName
                     : text.PlayerName(roster, participant.SlotId, participant.DisplayName, settings);
+                if (treaties?.IsTraitor(participant.SlotId.Value) == true)
+                    name += " (" + text.Key("ui.treaty.traitor", "traitor") + ")";
                 int controllers = 0;
                 bool connected = false;
                 bool host = false;
@@ -716,7 +772,7 @@ namespace C3Presentation
                 players.Add(new C3MinimapPlayer(name, participant.Color + 1,
                     disconnected, score, defeated: defeated,
                     team: participant.Team, slot: participant.SlotId.Value, host: online && host,
-                    bot: bot));
+                    bot: bot, relation: relations?.Invoke(participant.SlotId.Value) ?? C3Relation.None));
             }
             return players;
         }
@@ -732,6 +788,7 @@ namespace C3Presentation
             {
                 client.Players.RosterChanged -= ShowPlayers;
                 client.Players.ResultsChanged -= ShowPlayers;
+                client.Control.TreatiesChanged -= ShowTraitors;
                 client = null;
             }
             deposits?.Dispose();
@@ -762,6 +819,8 @@ namespace C3Presentation
             heightmap = null;
             mapCamera = null;
             if (participantColors.IsCreated) participantColors.Dispose();
+            if (relations.IsCreated) relations.Dispose();
+            shownRelations = string.Empty;
         }
     }
 }

@@ -7,10 +7,12 @@ using System.Threading;
 
 namespace C3Bot
 {
-    // The think workers of one bot system: dedicated
-    // threads below normal priority, not Unity jobs, since a think spans
-    // ticks and would hold a job worker the simulation needs. A seat passes
-    // whole between the main thread and one worker; nothing is shared.
+    // The think workers of one bot system: dedicated threads, not Unity
+    // jobs, since a think spans ticks and would hold a job worker the
+    // simulation needs. They run at normal priority: a think is some
+    // milliseconds a turn, and below normal it waits for seconds on a host
+    // whose processor is busy, so its bot stands still. A seat passes whole
+    // between the main thread and one worker; nothing is shared.
     internal sealed class C3BotWorkers : IDisposable
     {
         private readonly BlockingCollection<C3LuaBot> queue;
@@ -34,8 +36,7 @@ namespace C3Bot
                 threads[index] = new Thread(() => Run(queue, settled))
                 {
                     Name = $"C3 bot think {index + 1}",
-                    IsBackground = true,
-                    Priority = ThreadPriority.BelowNormal
+                    IsBackground = true
                 };
             C3BotWorkers workers = new(queue, threads, settled);
             foreach (Thread thread in threads) thread.Start();

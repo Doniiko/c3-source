@@ -410,7 +410,7 @@ namespace C3Presentation
             this.focus = focus;
             this.landmarks = landmarks;
             height = camera.transform.position.y;
-            if (script is not ("static" or "pan" or "overview" or "jumps"))
+            if (script is not ("static" or "pan" or "overview" or "high" or "jumps"))
                 throw new InvalidOperationException($"Unknown camera script '{script}'.");
         }
 
@@ -422,6 +422,9 @@ namespace C3Presentation
                     Place(focus, height);
                     break;
                 case "overview":
+                    Place(focus, C3TerrainCameraController.OriginalHeight);
+                    break;
+                case "high":
                     Place(focus, C3TerrainCameraController.MaximumHeight);
                     break;
                 case "pan":

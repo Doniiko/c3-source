@@ -223,7 +223,7 @@ namespace C3Lobby
             // The fields and values the generator's resolve gives these
             // settings (C3Generator.Resolve): the server's, sent to every
             // joiner with the options.
-            C3GeneratorResolution? resolved = generator?.Resolve(map.Values, map.PlayerCount, null, C3LobbyState.MaximumPlaying);
+            C3GeneratorResolution? resolved = generator?.Resolve(map.Values, map.PlayerCount, null, MapParameters.MaximumPlayers);
             foreach (C3SettingField field in resolved?.Shown.Select(id => generator!.Find(id)!) ?? Array.Empty<C3SettingField>())
                 options.Add(new C3RoomOption(field.Id, field.Label, field.Values
                     .Where(value => presets.Installed(generator!, field, value, terrainTypes ?? AllTerrainTypes))
@@ -296,6 +296,9 @@ namespace C3Lobby
                 ((int)C3ResourceTransferRule.Disabled, "@randommap.settings.sendresources.disabled", null),
                 ((int)C3ResourceTransferRule.Allies, "@randommap.settings.sendresources.allies", null),
                 ((int)C3ResourceTransferRule.Everyone, "@randommap.settings.sendresources.everyone", null)));
+            options.Add(Rule("treaties", "@ui.match.treaties", generated,
+                ((int)C3TreatiesRule.Off, "@ui.match.treaties.off", null),
+                ((int)C3TreatiesRule.On, "@ui.match.treaties.on", null)));
             options.Add(Rule("shortages", "@ui.match.shortages", generated,
                 ((int)C3ShortagesRule.Mild, "@ui.match.shortages.mild", null),
                 ((int)C3ShortagesRule.Normal, "@ui.match.shortages.normal", null),
@@ -315,6 +318,13 @@ namespace C3Lobby
                     ((int)C3AdjustableSpeedRule.Off, "@ui.match.adjustable_speed.off", null),
                     ((int)C3AdjustableSpeedRule.On, "@ui.match.adjustable_speed.on", null)));
             }
+            options.Add(Rule("auto-speed", "@ui.match.auto_speed", generated,
+                ((int)C3AutoSpeedRule.Off, "@ui.match.auto_speed.off", null),
+                ((int)C3AutoSpeedRule.On, "@ui.match.auto_speed.on", null)));
+            options.Add(Rule("auto-speed-floor", "@ui.match.auto_speed_floor", generated,
+                ((int)C3AutoSpeedFloorRule.Speed070, "×0.7", null),
+                ((int)C3AutoSpeedFloorRule.Speed100, "×1", null),
+                ((int)C3AutoSpeedFloorRule.Speed120, "×1.2", null)));
             options.Add(Rule("start-paused", "@ui.match.start_paused", generated,
                 ((int)C3StartPausedRule.Off, "@ui.match.start_paused.off", null),
                 ((int)C3StartPausedRule.On, "@ui.match.start_paused.on", null)));
@@ -328,12 +338,6 @@ namespace C3Lobby
                 ((int)C3DefeatRule.Units, "@ui.match.defeat_condition.units", null)));
             if (room)
             {
-                options.Add(Rule("downloads", "@ui.match.downloads", generated,
-                    ((int)C3DownloadRule.Host, "@ui.match.downloads.host", null),
-                    ((int)C3DownloadRule.AfterMatch, "@ui.match.downloads.after_match", null),
-                    ((int)C3DownloadRule.TeamOut, "@ui.match.downloads.team_out", null),
-                    ((int)C3DownloadRule.Anytime, "@ui.match.downloads.anytime", null),
-                    ((int)C3DownloadRule.Nobody, "@ui.match.downloads.nobody", null)));
                 foreach (string key in PrivacyRules)
                     options.Add(Rule(key, "@ui.match." + key.Replace('-', '_'), generated,
                         ((int)C3PrivacyRule.Off, "@ui.cheats.off", null), ((int)C3PrivacyRule.On, "@ui.cheats.on", null)));
@@ -375,8 +379,10 @@ namespace C3Lobby
         }
 
         // Whether an option counts under the others' values: Weather
-        // strength only under Weather On.
+        // strength only under Weather On, the lowest speed under Automatic speed.
         public static bool Counts(string key, IReadOnlyDictionary<string, string> values) =>
+            key == "auto-speed-floor" ? !values.TryGetValue("auto-speed", out string? auto) ||
+                auto == C3MatchRules.FindRule("auto-speed").TextFromId((int)C3AutoSpeedRule.On) :
             key != "weather-strength" || !values.TryGetValue("weather", out string? weather) ||
             weather == C3MatchRules.FindRule("weather").TextFromId((int)C3WeatherRule.On);
 
@@ -408,7 +414,7 @@ namespace C3Lobby
                 : generator.Fields.Select(field => field.Id).FirstOrDefault(id =>
                     !before.Values.TryGetValue(id, out string? was) || was != values[id]);
             bool named = map.PlayerCount > 0 && map.FixedPlayerCount == 0;
-            C3GeneratorResolution resolved = generator.Resolve(values, named ? map.PlayerCount : 0, changed, C3LobbyState.MaximumPlaying);
+            C3GeneratorResolution resolved = generator.Resolve(values, named ? map.PlayerCount : 0, changed, MapParameters.MaximumPlayers);
             var fitted = new Dictionary<string, string>(resolved.Settings, StringComparer.Ordinal) { [C3MapSettings.Generator] = generator.Id };
             map = map.WithValues(fitted);
             return named ? map.WithPlayerCount(resolved.Players) : map;
@@ -454,7 +460,7 @@ namespace C3Lobby
                     { new C3RoomOptionValue(current, map.FixedPlayerCount.ToString(CultureInfo.InvariantCulture)) }, false);
             var values = new List<C3RoomOptionValue>
                 { new("0", "@ui.spawn.auto", null, allowed(Math.Max(1, playing)) ? null : ShapeLimit) };
-            for (int count = Math.Max(1, playing); count <= C3LobbyState.MaximumPlaying; count++)
+            for (int count = Math.Max(1, playing); count <= MapParameters.MaximumPlayers; count++)
             {
                 string text = count.ToString(CultureInfo.InvariantCulture);
                 values.Add(new C3RoomOptionValue(text, text, null, allowed(count) ? null : ShapeLimit));

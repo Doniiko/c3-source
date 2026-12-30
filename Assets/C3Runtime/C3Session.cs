@@ -63,6 +63,8 @@ namespace C3Runtime
             session.Hosting = new C3Presentation.C3MatchHosting();
             session.Rejoins = new C3Presentation.C3Rejoins(process, text, session.Match, session.Rooms);
             session.Saves = new C3Presentation.C3MatchSaves(process, session.Match, session.Rejoins);
+            session.Backups = new C3Presentation.C3MatchBackups(process, text, session.Match, session.Rejoins, session.Saves,
+                session.Lifetime);
             session.Flow = new C3Presentation.C3MatchFlow(process, text, session.Match, session.Rooms, session.Rejoins,
                 session.Hosting, session.Saves);
             session.Missions = C3Presentation.C3MissionContinuation.Start(session);
@@ -119,6 +121,9 @@ namespace C3Runtime
 
         // Its saves of its matches.
         public C3Presentation.C3MatchSaves Saves { get; private set; } = null!;
+
+        // Its copy of a match another player hosts, to go on from.
+        public C3Presentation.C3MatchBackups Backups { get; private set; } = null!;
 
         // Its way into and out of its matches.
         public C3Presentation.C3MatchFlow Flow { get; private set; } = null!;

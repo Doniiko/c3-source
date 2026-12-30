@@ -31,6 +31,9 @@ namespace C3World
         bool IsLiveSpectator { get; }
         uint DelaySeconds { get; }
         string? StreamFailure { get; }
+        // Why the match server turned this watcher away, where it did: the
+        // failure in words the player's language has.
+        C3SpectatorRejectReason? StreamRejection { get; }
         PlayerSlotId Watched { get; }
         bool HidesFog { get; }
         IReadOnlyList<C3MatchFilePlayer> Players { get; }
@@ -157,6 +160,7 @@ namespace C3World
         public bool IsLiveSpectator => false;
         public uint DelaySeconds => 0;
         public string? StreamFailure => null;
+        public C3SpectatorRejectReason? StreamRejection => null;
         public PlayerSlotId Watched => playback.Watched;
         public bool HidesFog => playback.HidesFog;
         public IReadOnlyList<C3MatchFilePlayer> Players => playback.Meta.players;

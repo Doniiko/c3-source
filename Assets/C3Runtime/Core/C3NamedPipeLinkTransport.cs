@@ -32,7 +32,9 @@ namespace C3Runtime
                 server = new NamedPipeServerStream(name, PipeDirection.InOut, 1);
                 return true;
             }
-            catch (IOException)
+            // Access denied: the running player is an administrator's and
+            // this one is not.
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 return false;
             }
@@ -61,7 +63,9 @@ namespace C3Runtime
                 client.Connect(ConnectMilliseconds);
                 return client;
             }
-            catch (TimeoutException)
+            // Access denied: the player runs as administrator and takes no
+            // link from here, so a new one starts.
+            catch (Exception exception) when (exception is TimeoutException or UnauthorizedAccessException)
             {
                 client.Dispose();
                 return null;

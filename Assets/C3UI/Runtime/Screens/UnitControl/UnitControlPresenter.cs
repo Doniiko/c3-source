@@ -143,6 +143,8 @@ namespace C3UI.Screens.UnitControl
             hud.Chat.CanChatToAllies = CanChatToTeam;
             hud.Chat.Pinned = process.Settings.Current.ChatPinned;
             hud.Chat.PinnedChanged += SaveChatPinned;
+            hud.Minimap.PlayersFolded = !process.Settings.Current.PlayersListOpen;
+            hud.Minimap.PlayersFoldToggled += SavePlayersFold;
             C3SettingsValues saved = process.Settings.Current;
             hud.Chat.Size = saved.ChatWidth > 0 && saved.ChatHeight > 0
                 ? new Vector2(saved.ChatWidth, saved.ChatHeight)
@@ -152,6 +154,7 @@ namespace C3UI.Screens.UnitControl
             ShowReadouts();
             hud.Status.IdlePeasantsClicked += SelectIdlePeasants;
             hud.Status.IdleMinesClicked += SelectIdleMines;
+            hud.Status.IdleProducersClicked += SelectIdleProducer;
             hud.Formations.Clicked += SelectFormation;
             hud.ControlGroups.GroupClicked += SelectControlGroup;
             hud.ControlGroups.TypeClicked += SelectControlGroupType;
@@ -173,6 +176,8 @@ namespace C3UI.Screens.UnitControl
                 C3TooltipContent.Text(text.Key("control.btn.idlepeasants", "Idle peasants"))));
             tooltipBindings.Add(tooltip.Bind(hud.Status.Q("idle-mines"), () =>
                 C3TooltipContent.Text(text.Key("control.btn.idlemines", "Idle mines"))));
+            tooltipBindings.Add(tooltip.Bind(hud.Status.Q("idle-producers"), () => C3TooltipContent.Text(text.Key("ui.selection.idle_producers",
+                "Barracks, stables and artillery depots that train nobody. Click to go to the next."))));
             tooltipBindings.Add(tooltip.Bind(hud.Formations.Toggle, () => C3TooltipContent.Text(text.Key("ui.selection.squads_toggle",
                 "Your squads. Unfolding them folds the control groups."))));
             tooltipBindings.Add(tooltip.Bind(hud.ControlGroups.Toggle, () => C3TooltipContent.Text(text.Key("ui.selection.control_groups_toggle",
@@ -247,6 +252,11 @@ namespace C3UI.Screens.UnitControl
             }
             return null;
         }
+
+        // The minimap leaves the wheel and the middle button to the world's
+        // camera, as the original's does, unless its own zoom is on.
+        public bool IsCameraPointer(Vector2 screenPosition) =>
+            !process.Settings.Effective.MinimapWheelZoom && PointerTarget(screenPosition) is C3UiPointerTarget.Minimap;
 
         // The panel point a recorded target names on this layout: the same
         // spot within the command's slot, or on the minimap's map.
@@ -579,11 +589,17 @@ namespace C3UI.Screens.UnitControl
             ShowMinimapPlayers();
         }
 
+        private int? shownOwnColor;
+
         private void ShowMinimapPlayers()
         {
             if (minimapState != null)
             {
-                hud.Minimap.SetPlayers(process, minimapState.Players, minimapState.Palette, minimapState.PaletteNames);
+                if (minimapState.OwnColor == shownOwnColor &&
+                    hud.Minimap.TrySetScores(minimapState.Players, minimapState.Palette, minimapState.PaletteNames)) return;
+                shownOwnColor = minimapState.OwnColor;
+                hud.Minimap.SetPlayers(process, minimapState.Players, minimapState.Palette, minimapState.PaletteNames,
+                    minimapState.OwnColor);
                 hud.Minimap.OwnColor = minimapState.OwnColor is not { } own ? null
                     : minimapState.Palette is { } palette ? C3Objects.C3PlayerColors.In(palette, own)
                     : C3Objects.C3PlayerColors.Of(process, own);
@@ -630,6 +646,7 @@ namespace C3UI.Screens.UnitControl
                 .Replace("%farmexist%", status.Housing.ToString());
             hud.Home.Exhausted = exhausted;
             hud.Status.SetCounts(status.IdlePeasants, status.IdleMines);
+            hud.Status.SetIdleProducers(status.IdleProducers, status.IdleProducerIcon);
             ShowGameSeconds(status.GameSeconds);
             SampleFrameRate();
             ShowReadouts();
@@ -663,6 +680,13 @@ namespace C3UI.Screens.UnitControl
         }
 
         private bool CanChatToTeam() => actions?.CanChatToTeam == true;
+
+        private void SavePlayersFold(bool folded)
+        {
+            C3SettingsValues values = process.Settings.Current;
+            values.PlayersListOpen = !folded;
+            process.Settings.Save(values);
+        }
 
         private void SaveChatPinned(bool pinned)
         {
@@ -1019,14 +1043,14 @@ namespace C3UI.Screens.UnitControl
             }
             minimapPointerId = evt.pointerId;
             hud.Minimap.MapSurface.CapturePointer(evt.pointerId);
-            MoveCamera(evt.position, smooth: true);
+            // As in the original, the camera glides to the point, and a
+            // double click puts it there at once.
+            MoveCamera(evt.position, smooth: evt.clickCount < 2);
             evt.StopPropagation();
         }
 
         private void OnMinimapMove(PointerMoveEvent evt)
         {
-            // Easing restarts on every move, so a drag would trail far
-            // behind the cursor; it follows the cursor directly.
             if (minimapPointerId != evt.pointerId) return;
             if (sketching)
             {
@@ -1034,7 +1058,7 @@ namespace C3UI.Screens.UnitControl
                 if ((evt.pressedButtons & 1) == 0) FinishSketch();
                 return;
             }
-            MoveCamera(evt.position, smooth: false);
+            MoveCamera(evt.position, smooth: true);
             // On editor panels a button changed during the drag arrives as a
             // move, not as a down or up; the original orders on the right
             // release whatever the left button does.
@@ -1137,6 +1161,10 @@ namespace C3UI.Screens.UnitControl
             new UnitControlCommand(UnitControlCommandKind.SelectIdleMines),
             new UnitControlCommandInput(0, modifiers, clickCount));
 
+        private void SelectIdleProducer(EventModifiers modifiers, int clickCount) => actions?.SelectCommand("select:idleproducers",
+            new UnitControlCommand(UnitControlCommandKind.SelectIdleProducer),
+            new UnitControlCommandInput(0, modifiers, clickCount));
+
         private void CentreSelection(EventModifiers modifiers, int clickCount) => actions?.SelectCommand("select:centre",
             new UnitControlCommand(UnitControlCommandKind.CentreSelection),
             new UnitControlCommandInput(0, modifiers, clickCount));
@@ -1177,11 +1205,13 @@ namespace C3UI.Screens.UnitControl
             hud.Chat.MessageSubmitted -= SubmitChat;
             if (hud.Chat.Commands == chatCommands) hud.Chat.Commands = null;
             hud.Chat.PinnedChanged -= SaveChatPinned;
+            hud.Minimap.PlayersFoldToggled -= SavePlayersFold;
             hud.Chat.SizeChanged -= SaveChatSize;
             if (hud.Chat.CanChatToAllies == CanChatToTeam) hud.Chat.CanChatToAllies = null;
             process.Settings.Changed -= ShowReadouts;
             hud.Status.IdlePeasantsClicked -= SelectIdlePeasants;
             hud.Status.IdleMinesClicked -= SelectIdleMines;
+            hud.Status.IdleProducersClicked -= SelectIdleProducer;
             hud.Formations.Clicked -= SelectFormation;
             hud.ControlGroups.GroupClicked -= SelectControlGroup;
             hud.ControlGroups.TypeClicked -= SelectControlGroupType;

@@ -37,8 +37,8 @@ namespace C3World
     // The requester's end of a save made on the match server
     // (C3RemoteSaveServer): asks for the save, then for the file it offers,
     // which arrives on the match connection's transfer lane into the
-    // received directory (C3MatchFiles.SaveReceiver). One save at a time;
-    // main thread only.
+    // received directory (C3MatchFiles.SaveReceiver). One save at a time, a
+    // backup (BackupAsync) first where one is on its way; main thread only.
     public sealed class C3RemoteSaveClient : IDisposable
     {
         private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(60);
@@ -51,6 +51,8 @@ namespace C3World
         private string? failure;
         private bool disposed;
         private uint request;
+        // The backup on its way, which a save the player asks for waits for.
+        private Task? backingUp;
 
         // working: where the save arrives (C3UserData.Working).
         private C3RemoteSaveClient(C3NetworkTransportSystem transport, string working)
@@ -109,8 +111,47 @@ namespace C3World
                 return destination;
             }, cancellationToken);
 
+        // A small copy of the match as it stands, only what it goes on from
+        // (C3SaveRequest.Backup), into destination, whose former copy stays
+        // until this one is whole. Fails with C3RemoteSaveException; not
+        // while a save is on its way.
+        public Task<(string Path, ulong Tick)> BackupAsync(string destination, CancellationToken cancellationToken = default)
+        {
+            if (Saving) throw new InvalidOperationException("A save is already on its way.");
+            Task<(string Path, ulong Tick)> backup = TransferAsync(string.Empty, false, (received, tick) =>
+            {
+                C3MatchFiles.AssembleReceived(received, destination, tick, false, cancellationToken);
+                return destination;
+            }, cancellationToken, backup: true);
+            backingUp = backup;
+            return backup;
+        }
+
+        private bool waiting;
+
         private async Task<(string Path, ulong Tick)> SaveAsync(string name, bool replay,
             Func<string, ulong, string> keep, CancellationToken cancellationToken)
+        {
+            if (waiting || Saving && backingUp is not { IsCompleted: false })
+                throw new InvalidOperationException("A save is already on its way.");
+            waiting = true;
+            try
+            {
+                while (Saving)
+                {
+                    EnsureConnected();
+                    await Task.Delay(50, cancellationToken);
+                }
+            }
+            finally
+            {
+                waiting = false;
+            }
+            return await TransferAsync(name, replay, keep, cancellationToken);
+        }
+
+        private async Task<(string Path, ulong Tick)> TransferAsync(string name, bool replay,
+            Func<string, ulong, string> keep, CancellationToken cancellationToken, bool backup = false)
         {
             if (Saving) throw new InvalidOperationException("A save is already on its way.");
             Saving = true;
@@ -125,7 +166,7 @@ namespace C3World
                 cancellationToken.ThrowIfCancellationRequested();
                 EnsureConnected();
                 answer = new TaskCompletionSource<C3SaveReady>(TaskCreationOptions.RunContinuationsAsynchronously);
-                transport.SendOutOfBandToServer(C3MatchSaveCodec.Request(new C3SaveRequest(name, replay, currentRequest)));
+                transport.SendOutOfBandToServer(C3MatchSaveCodec.Request(new C3SaveRequest(name, replay, currentRequest, backup)));
                 requested = true;
                 long asked = Stopwatch.GetTimestamp();
                 while (!answer.Task.IsCompleted)

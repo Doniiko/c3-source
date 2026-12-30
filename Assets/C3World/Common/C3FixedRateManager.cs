@@ -30,6 +30,15 @@ namespace C3World
 
         public float Timestep { get; set; }
 
+        // The ticks played and the real seconds they took, waits for jobs
+        // included; what C3AutoSpeed measures.
+        internal long Played { get; private set; }
+        internal double BusySeconds => busy.Elapsed.TotalSeconds;
+        private readonly System.Diagnostics.Stopwatch busy = new();
+
+        // The match time of the last tick played.
+        internal double LastTickTime => lastUpdateTime;
+
         // Null follows the clock. Otherwise the ticks still to play, one a
         // frame whatever the clock says: a match played in steps.
         public long? Owed { get; set; }
@@ -47,6 +56,7 @@ namespace C3World
 
         public bool ShouldGroupUpdate(ComponentSystemGroup group)
         {
+            busy.Stop();
             float maximumDeltaTime = math.max(group.World.MaximumDeltaTime, Timestep);
             if (didPushTime)
             {
@@ -79,6 +89,8 @@ namespace C3World
 
             if (Owed > 0) Owed--;
             updateCount++;
+            Played++;
+            busy.Start();
             group.World.PushTime(new TimeData(lastUpdateTime, Timestep));
             if (!didPushTime)
             {

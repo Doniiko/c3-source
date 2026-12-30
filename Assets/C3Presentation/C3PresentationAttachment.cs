@@ -93,6 +93,7 @@ namespace C3World
         // The session whose interface the HUD joins; none outside one.
         private readonly C3Session? session;
         internal C3UI.C3SessionUi? Ui => session?.Ui;
+        internal C3Rendering.C3GraphicsSettings ProcessGraphics => process.Graphics;
         // The session's text; outside one, its own, which goes with it.
         private readonly C3UI.Localization.C3UiText text;
         private readonly C3UI.Localization.C3UiText? ownText;
@@ -747,6 +748,7 @@ namespace C3World
             if (hudCameraController != null)
             {
                 hudCameraController.IsInputBlocked = previousCameraInputBlocker;
+                hudCameraController.IsCameraPointer = null;
                 hudCameraController.IsKeyboardBlocked = previousCameraKeyboardBlocker;
                 hudCameraController.Interface = null;
                 hudCameraController.Ground = null;
@@ -1002,6 +1004,7 @@ namespace C3World
             {
                 previousCameraInputBlocker = hudCameraController.IsInputBlocked;
                 hudCameraController.IsInputBlocked = view.IsWorldInputBlocked;
+                hudCameraController.IsCameraPointer = view.IsCameraPointer;
                 previousCameraKeyboardBlocker = hudCameraController.IsKeyboardBlocked;
                 hudCameraController.IsKeyboardBlocked = () => view.IsKeyboardInputBlocked;
                 hudCameraController.Interface = session?.Ui;

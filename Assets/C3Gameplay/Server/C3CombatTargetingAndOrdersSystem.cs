@@ -562,7 +562,7 @@ namespace C3Gameplay
                 if (C3SimulationDeterminism.ForceSequential(EntityManager))
                     new DecideParallelJob { Decisions = decisions }.Run(processedDecisions.Length);
                 else
-                    new DecideParallelJob { Decisions = decisions }.Schedule(processedDecisions.Length, 16, Dependency).Complete();
+                    new DecideParallelJob { Decisions = decisions }.Schedule(processedDecisions.Length, 4, Dependency).Complete();
             }
             using (ScheduleMarker.Auto())
             {

@@ -15,17 +15,21 @@ namespace C3World
     // file. A player the match's download rules do not allow is refused.
     public readonly struct C3SaveRequest
     {
-        public C3SaveRequest(string name, bool replay = false, uint request = 0)
+        public C3SaveRequest(string name, bool replay = false, uint request = 0, bool backup = false)
         {
             Name = name ?? string.Empty;
             Replay = replay;
             Request = request;
+            Backup = backup;
         }
 
         public string Name { get; }
         // The replay alone: a copy without the checkpoint.
         public bool Replay { get; }
         public uint Request { get; }
+        // Only what the match goes on from, a few megabytes: the copy another
+        // player keeps in case the host's computer goes (C3MatchBackups).
+        public bool Backup { get; }
     }
 
     public enum C3SaveReadyStatus : byte
@@ -94,6 +98,7 @@ namespace C3World
                 writer.WriteClippedString(m.Name, MaximumNameBytes);
                 writer.WriteBoolean(m.Replay);
                 writer.WriteVarUInt32(m.Request);
+                if (m.Backup) writer.WriteBoolean(true);
             });
 
         public static C3SaveRequest UnmarshalRequest(ref C3WireReader reader)
@@ -101,8 +106,10 @@ namespace C3World
             string name = reader.ReadString(MaximumNameBytes);
             bool replay = reader.ReadBoolean();
             uint request = reader.ReadVarUInt32();
+            bool backup = reader.RemainingBytes > 0 && reader.ReadBoolean();
             reader.EnsureComplete();
-            return new C3SaveRequest(name, replay, request);
+            if (backup && replay) throw new C3WireFormatException("A backup is no replay.");
+            return new C3SaveRequest(name, replay, request, backup);
         }
 
         public static byte[] Ready(in C3SaveReady message)

@@ -101,6 +101,7 @@ namespace C3Runtime
             "unit:reseed" => "ui.hotkeys.action.unit.reseed",
             "unit:upgrademine" => "ui.hotkeys.action.unit.upgrademine",
             "unit:upgrademill" => "ui.hotkeys.action.unit.upgrademill",
+            "select:idleproducers" => "ui.hotkeys.action.select.idleproducers",
             "game:pause" => "text.pause",
             _ when Id.StartsWith("spectator:", StringComparison.Ordinal) => $"ui.hotkeys.action.{Id.Replace(':', '.')}",
             "interface:gamemenu" or "interface:screenshotfull" or "interface:screenshot" or
@@ -200,15 +201,15 @@ namespace C3Runtime
                 string? group = null) =>
                 result.Add(new C3HotkeyDefinition(id, category, title,
                     new C3HotkeyChord(key, ctrl, alt, shift), alternative, hold, group));
-            Add("select:allunits", "selection", "All units", Key.A, ctrl: true);
-            Add("select:militaryunits", "selection", "Military units", Key.A, ctrl: true, alt: true,
-                alternative: new C3HotkeyChord(Key.A, control: true, shift: true));
+            Add("select:allunits", "selection", "All units", Key.A, ctrl: true, shift: true);
+            Add("select:militaryunits", "selection", "Military units", Key.A, ctrl: true);
             Add("select:allbuildings", "selection", "All buildings", Key.B, ctrl: true);
             Add("select:allships", "selection", "All ships", Key.Q, ctrl: true);
             Add("select:idlepeasants", "selection", "Idle peasants", Key.P, ctrl: true,
                 alternative: new C3HotkeyChord(Key.Backquote));
             Add("select:allpeasants", "selection", "All peasants", Key.Backquote, ctrl: true);
             Add("select:idlemines", "selection", "Idle mines", Key.M, ctrl: true);
+            Add("select:idleproducers", "selection", "Next idle barracks", Key.K, ctrl: true);
             Add("select:sametype", "selection", "Same type on screen", Key.Z);
             Add("select:addsametype", "selection", "Add same type on screen", Key.Z, shift: true);
             Add("select:allsametype", "selection", "Same type on map", Key.Z, ctrl: true);

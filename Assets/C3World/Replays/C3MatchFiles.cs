@@ -301,7 +301,7 @@ namespace C3World
         }
 
         // Files this OS process records into, resumes or keeps a history
-        // in; Prune, the temporary recording's replacement and the startup
+        // in; Prune, the unsaved recordings' replacement and the startup
         // cleanup never touch them. Liveness belongs to the OS process, not
         // to one C3Process: several share an OS process (rooms in process,
         // tests), and on Linux and macOS a SQLite lock probe (HeldOpen) never
@@ -332,8 +332,8 @@ namespace C3World
         // A name for the next match file the game records into the user's
         // match files. It deletes nothing: the file joins the folder's
         // unsaved ones, and the match that records into it replaces the
-        // others once it has started (Started), so a start that fails or is
-        // cancelled leaves the temporary recording as it was. Null when the
+        // oldest once it has started (Started), so a start that fails or is
+        // cancelled leaves the unsaved recordings as they were. Null when the
         // folder cannot be prepared: the match then plays without recording.
         public static string? NewMatchFile(C3Runtime.C3UserData userData)
         {
@@ -383,8 +383,8 @@ namespace C3World
         }
 
         // The folder's match files no explicit save has kept, by name, one a
-        // line: the temporary recording and the files of starts that never
-        // became it.
+        // line, the last started last: the unsaved recordings and the files
+        // of starts that never became one.
         private const string TemporaryMarker = "temporary";
 
         private static List<string> Unsaved(string directory)
@@ -414,13 +414,20 @@ namespace C3World
             else File.WriteAllLines(marker, unsaved.Distinct(StringComparer.OrdinalIgnoreCase));
         }
 
-        // A match recording into path has started: it is the only unsaved
-        // file of its folder now, the temporary recording, and every other
-        // listed file goes. One a process still has open, or one holding a
-        // save (a Keep another process lost to a race), is no longer listed
-        // and never deleted. A path NewMatchFile never gave (a save the
-        // match goes on in, a server's file) changes nothing. Never throws:
-        // the match has started whatever happens to the files before it.
+        // The unsaved recordings a player's folder keeps, the running match's
+        // among them: the last matches can be watched, or sent to whoever
+        // looks for an error in them, without having been saved.
+        public const int UnsavedKept = 10;
+
+        // A match recording into path has started: it is the newest of its
+        // folder's unsaved recordings, of which the last UnsavedKept stay and
+        // the older go. So does a listed file that holds no match, what a
+        // failed start left. One a process still has open stays listed for a
+        // later start; one holding a save (a Keep another process lost to a
+        // race) is no longer listed and never deleted. A path NewMatchFile
+        // never gave (a save the match goes on in, a server's file) changes
+        // nothing. Never throws: the match has started whatever happens to
+        // the files before it.
         public static void Started(string path)
         {
             try
@@ -429,37 +436,73 @@ namespace C3World
                 string name = Path.GetFileName(path);
                 List<string> unsaved = Unsaved(directory);
                 if (!unsaved.Contains(name, StringComparer.OrdinalIgnoreCase)) return;
-                foreach (string other in unsaved)
+                // The list is in the order the matches started.
+                List<string> listed = new() { name };
+                int kept = 1;
+                foreach (string other in Enumerable.Reverse(unsaved).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
                     if (string.Equals(other, name, StringComparison.OrdinalIgnoreCase)) continue;
                     string previous = Path.Combine(directory, other);
-                    if (File.Exists(previous) && !IsOpen(previous) && !HeldOpen(previous) && !HoldsSave(previous))
-                        Delete(previous);
+                    if (!File.Exists(previous)) continue;
+                    try
+                    {
+                        if (!IsOpen(previous) && !HeldOpen(previous))
+                        {
+                            (bool match, bool saved) = Holds(previous);
+                            if (saved) continue;
+                            if (!match || kept >= UnsavedKept)
+                            {
+                                Delete(previous);
+                                continue;
+                            }
+                        }
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        Debug.LogWarning($"C3 keeps the unsaved recording {previous}: {exception.Message}");
+                    }
+                    listed.Add(other);
+                    kept++;
                 }
-                WriteUnsaved(directory, new List<string> { name });
+                listed.Reverse();
+                WriteUnsaved(directory, listed);
             }
             catch (Exception exception)
             {
-                Debug.LogWarning($"C3 keeps the previous temporary match file: {exception}");
+                Debug.LogWarning($"C3 keeps the previous unsaved recordings: {exception}");
             }
         }
 
-        // Whether an explicit save wrote a checkpoint into the file; one that
-        // cannot be read holds none the game could continue.
+        // Whether a file holds a match to watch or continue, and whether an
+        // explicit save wrote a checkpoint into it. One that is no match file
+        // holds neither.
+        private static (bool Match, bool Saved) Holds(string path)
+        {
+            try
+            {
+                C3MatchMeta meta = C3MatchContainer.ReadMeta(path, out _, out List<C3MatchListingCheckpoint> checkpoints);
+                return (meta.Has(C3ReplayFeed.Section) || meta.Has(C3WorldSnapshot.Section),
+                    checkpoints.Any(checkpoint => !checkpoint.Auto));
+            }
+            catch (InvalidDataException)
+            {
+                return (false, false);
+            }
+        }
+
         private static bool HoldsSave(string path)
         {
             try
             {
-                C3MatchContainer.ReadMeta(path, out _, out List<C3MatchListingCheckpoint> checkpoints);
-                return checkpoints.Any(checkpoint => !checkpoint.Auto);
+                return Holds(path).Saved;
             }
-            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 return false;
             }
         }
 
-        // The temporary recording a match left for a file of its own:
+        // The unsaved recording a match left for a file of its own:
         // nothing kept it, so it goes, unless a process still has it open,
         // a copy still reads it or a save holds it, as Started spares one.
         // Returns whether it went.

@@ -116,7 +116,12 @@ namespace C3Bot
         ResearchFinished,
         // A slot's result changed since the seat's last think, as every
         // player sees it: Other is the result now (C3PlayerResult).
-        SlotResult
+        SlotResult,
+        // An allied player pinged: Slot is the player's slot. With Reason
+        // 1 a place, at its position, Id the object pinged there and Other
+        // that object's slot, or 0; with Reason 2 a resource of the panel,
+        // its kind (C3ResourceKind) in Extra.
+        AllyMark
     }
 
     // Why an own order failed.

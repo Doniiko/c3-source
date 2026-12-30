@@ -175,8 +175,10 @@ local function train(
    role: number,
    product: number | string,
    wanted: number,
-   only: world.Entity?
+   only: world.Entity?,
+   ahead: number?
 ): number
+   local most = math.max(QUEUED, ahead or 0)
    local definition = if type(product) == "string" then product else world.of_role[product]
    local fact = world.fact_of(definition)
    if not fact then
@@ -187,11 +189,11 @@ local function train(
    for _, host in hosts do
       local items = world.ordered[host.id]
       local queued = items and items[definition] or 0
-      local amount = math.min(QUEUED - queued, wanted - trained)
+      local amount = math.min(most - queued, wanted - trained)
       while amount > 0 and not plan.affords(fact.base_costs, amount) do
          amount -= 1
       end
-      if amount <= 0 and queued < QUEUED and trained < wanted then
+      if amount <= 0 and queued < most and trained < wanted then
          plan.lack(fact.base_costs, 1, definition)
       end
       if amount > 0 then
@@ -233,76 +235,204 @@ type Run = { product: string, until_at: number, scarce: boolean }
 local runs: { [number]: Run } = {}
 local RUN_SECONDS = 45
 
-local function foot(role: number, line_role: number, shot_role: number, scarce: boolean)
-   local hosts = world.standing(role)
+
+-- The foot of the new century: once its hall stands the town trains the
+-- century's own pikemen and musketeers, and with them the foot only its
+-- nation has, where there is one.
+local PLAIN = { "pikeman", "musketeer", "grenadier", "officer", "drummer", "bagpiper", "priest", "pope" }
+local OWN_SHARE = 0.25
+local own_foot: { [number]: string | false } = {}
+local own_looked: { [number]: number } = {}
+
+local function open_entry(entry: ObjectOption): boolean
+   return entry.access == Enums.EconomyBlockReason.None
+      or entry.access == Enums.EconomyBlockReason.InsufficientResources
+end
+
+-- The foot of the nation's own among what a building of the role trains.
+local function own_kind(role: number): string?
+   local host = world.standing(role)[1]
+   if host == nil then
+      return nil
+   end
+   if world.seconds - (own_looked[role] or -math.huge) < HORSE_SECONDS then
+      return own_foot[role] or nil
+   end
+   own_looked[role] = world.seconds
+   local menu = c3.own.menu(host.id)
+   local best: string?, most = nil, 0
+   local told: { string } = {}
+   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
+      local name = entry.definition
+      if not name then
+         continue
+      end
+      world.learn(name)
+      local fact = world.fact_of(name)
+      if not fact then
+         continue
+      end
+      told[#told + 1] = string.format(
+         "%s:%d:%.1f",
+         name,
+         fact.ai_role or 0,
+         fact.build_seconds
+      )
+      local short = string.match(name, "([^/]+)$") or name
+      local plain = false
+      for _, word in PLAIN do
+         plain = plain or string.sub(short, 1, #word) == word
+      end
+      if plain or not open_entry(entry) or not fact.armed or fact.mounted or fact.artillery or fact.mercenary then
+         continue
+      end
+      local paid = false
+      for _, cost in fact.upkeep do
+         paid = paid or cost.kind == Enums.ResourceKind.Gold
+      end
+      local worth = intel.force_of(fact) / math.max(1, fact.build_seconds)
+      if not paid and worth > most then
+         best, most = name, worth
+      end
+   end
+   if (own_foot[role] or nil) ~= best or own_foot[role] == nil then
+      c3.report("own-foot", { role = role, kind = best or "", menu = table.concat(told, " ") })
+   end
+   own_foot[role] = best or false
+   return best
+end
+
+local function strength_of(name: string): number
+   local own = c3.own.count(name)
+   return own.completed + own.queued
+end
+
+-- Each hall trains for a while what the foot is furthest short of.
+local function halls(scarce: boolean)
+   local ROLE = world.ROLE
+   local hosts = world.standing(ROLE.barracks18)
    if #hosts == 0 then
       return
    end
-   local target = counters.mix().pike
-   local balance = 0
-   local counted_types: { [string]: number } = {}
-   local function include(name: string?, share: number)
-      if not name or counted_types[name] then
-         return
+   local pike, shot = nil :: string?, nil :: string?
+   local menu = c3.own.menu(hosts[1].id)
+   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
+      if entry.definition and open_entry(entry) then
+         local kind = world.role_of(entry.definition)
+         if kind == ROLE.pikeman18 then
+            pike = pike or entry.definition
+         elseif kind == ROLE.musketeer18 and entry.definition ~= own_kind(ROLE.barracks18) then
+            shot = shot or entry.definition
+         end
       end
-      local own = c3.own.count(name)
-      counted_types[name] = own.completed
-      balance += share * (own.completed + own.queued)
+   end
+   local own = own_kind(ROLE.barracks18)
+   local target = counters.mix().pike
+   local share: { [string]: number } = {}
+   local rest = if own then 1 - OWN_SHARE else 1
+   if pike then
+      share[pike] = rest * target
+   end
+   -- The new pikemen take no iron: where it is short they are the line.
+   if shot and not (scarce and pike) then
+      share[shot] = rest * (1 - target)
+   end
+   if own then
+      share[own] = OWN_SHARE
+   end
+   local have: { [string]: number }, total = {}, 0
+   for name in share do
+      have[name] = strength_of(name)
+      total += have[name]
    end
    for _, host in hosts do
-      local run = runs[host.id]
-      if not run or run.until_at <= world.seconds or run.scarce ~= scarce then
-         local menu = c3.own.menu(host.id)
-         local pike, musket = nil :: string?, nil :: string?
-         for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
-            if
-               not entry.definition
-               or (
-                  entry.access ~= Enums.EconomyBlockReason.None
-                  and entry.access ~= Enums.EconomyBlockReason.InsufficientResources
-               )
-            then
-               continue
-            end
-            local kind = world.role_of(entry.definition)
-            if kind == line_role then
-               pike = entry.definition
-            end
-            if kind == shot_role then
-               musket = entry.definition
+      local one = runs[host.id]
+      if
+         not one
+         or one.until_at <= world.seconds
+         or one.scarce ~= scarce
+         or share[one.product] == nil
+      then
+         local best: string?, short = nil, -math.huge
+         for name, part in share do
+            local lacks = part * (total + 40) - have[name]
+            if lacks > short then
+               best, short = name, lacks
             end
          end
-         include(pike, 1 - target)
-         include(musket, -target)
-         -- Posts and the guard take the first recruits. Splitting that
-         -- intake between troop types strands two half-squads at muster.
-         local forming = role == world.ROLE.barracks
-            and pike ~= nil
-            and squads.formable[pike]
-            and (counted_types[pike] or 0) < squads.first_cohort
-            and world.minutes < math.max(10, opening.peace_minutes)
-         local product = if musket and (scarce or not pike or (not forming and balance > 0))
-            then musket
-            else pike
-         if not product then
+         if best == nil then
             runs[host.id] = nil
-            line(role, nil, host)
+            line(ROLE.barracks18, nil, host)
             continue
          end
-         local selection: Run = {
-            product = product,
-            until_at = world.seconds + RUN_SECONDS + host.id % 11,
-            scarce = scarce,
-         }
-         runs[host.id], run = selection, selection
+         one = { product = best, until_at = world.seconds + RUN_SECONDS + host.id % 11, scarce = scarce }
+         runs[host.id] = one
       end
-      local fact = world.fact_of(run.product)
-      local share = if world.role_of(run.product) == line_role then 1 - target else -target
-      include(run.product, share)
+      local fact = world.fact_of(one.product)
       if fact then
-         balance += share * RUN_SECONDS / math.max(1, fact.build_seconds)
+         local made = RUN_SECONDS / math.max(1, fact.build_seconds)
+         have[one.product] += made
+         total += made
       end
-      line(role, run.product, host)
+      line(ROLE.barracks18, one.product, host)
+   end
+end
+
+-- The barracks of the first century: pikemen until the tenth minute, then
+-- musketeers, and of the pikemen only the few that guard the mines and the
+-- town. A nation's own foot takes its share of the last barracks.
+local SHOT_MINUTE = 10
+local GUARD_PIKES = 72
+local GUARD_SHARE = 0.1
+
+local function old_barracks(scarce: boolean)
+   local ROLE = world.ROLE
+   local hosts = world.standing(ROLE.barracks)
+   if #hosts == 0 then
+      return
+   end
+   local pike, musket = nil :: string?, nil :: string?
+   local menu = c3.own.menu(hosts[1].id)
+   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
+      if entry.definition and open_entry(entry) then
+         local kind = world.role_of(entry.definition)
+         if kind == ROLE.pikeman then
+            pike = pike or entry.definition
+         elseif kind == ROLE.musketeer then
+            musket = musket or entry.definition
+         end
+      end
+   end
+   local late = world.minutes >= SHOT_MINUTE
+   local own = if late then own_kind(ROLE.barracks) else nil
+   local soldiers = #world.soldiers
+   for index, host in hosts do
+      local one = runs[host.id]
+      if not one or one.until_at <= world.seconds or one.scarce ~= scarce then
+         local product: string?
+         if not late then
+            product = if scarce then musket or pike else pike or musket
+         elseif
+            index == 1
+            and pike
+            and not scarce
+            and strength_of(pike) < math.max(GUARD_PIKES, soldiers * GUARD_SHARE)
+         then
+            product = pike
+         elseif own and index > 1 and index == #hosts and strength_of(own) < soldiers * OWN_SHARE then
+            product = own
+         else
+            product = musket or pike
+         end
+         if product == nil then
+            runs[host.id] = nil
+            line(ROLE.barracks, nil, host)
+            continue
+         end
+         one = { product = product, until_at = world.seconds + RUN_SECONDS + host.id % 11, scarce = scarce }
+         runs[host.id] = one
+      end
+      line(ROLE.barracks, one.product, host)
    end
 end
 
@@ -383,8 +513,8 @@ function lines.troops()
    elseif iron >= IRON_AGAIN then
       shot = false
    end
-   foot(ROLE.barracks18, ROLE.pikeman18, ROLE.musketeer18, shot)
-   foot(ROLE.barracks, ROLE.pikeman, ROLE.musketeer, opening.low and shot)
+   halls(shot)
+   old_barracks(opening.low and shot)
 end
 
 -- Mercenaries at the diplomatic centre: hired while more gold is left than
@@ -446,6 +576,125 @@ function lines.settle()
    end
 end
 
+-- What a mercenary is worth beside a barracks' foot of one: measured in
+-- duels of sixty against sixty with the foot, the shot and the dragoons
+-- of both schools. The cheapest foot loses to all of them; the swordsman
+-- beats the shot for twelve gold, and the hired rider beats everything
+-- on foot.
+local HIRED_VALUE: { [string]: number } = {
+   lightinfantrydip = 0.45,
+   roundshierdip = 1.05,
+   archerdip = 0.2,
+   grenadierdip = 0.5,
+   cossacksichdip = 2.4,
+   dragoon18dip = 1.7,
+   dragoondip = 1.5,
+}
+-- The centre hires the strongest a second it can go on paying for so many
+-- seconds. While the gold is short that is the cheapest foot, which
+-- brings as much for its gold and takes next to no pay.
+local HIRED_HORIZON = 90
+-- A centre trains one at a time: it is kept this many seconds of work
+-- past the next think.
+local HIRED_SPARE = 1.5
+
+local function short_name(definition: string): string
+   return string.match(definition, "([^/]+)$") or definition
+end
+
+-- Hires at every centre the mercenary that brings the most a second among
+-- those the spare gold pays a run of.
+local function hire(spare: number)
+   local hosts = world.standing(world.ROLE.diplomacy)
+   if #hosts == 0 then
+      return
+   end
+   local best: Hired?, most = nil, 0
+   for _, one in offered() do
+      local short = short_name(one.definition)
+      local value = HIRED_VALUE[short]
+      local fact = world.fact_of(one.definition)
+      if not value or not fact then
+         continue
+      end
+      local taken = one.gold * #hosts * HIRED_HORIZON / math.max(0.1, fact.build_seconds)
+      if spare < taken then
+         continue
+      end
+      local worth = value / math.max(0.1, fact.build_seconds)
+      if worth > most then
+         best, most = one, worth
+      end
+   end
+   if not best then
+      train(world.ROLE.diplomacy, world.ROLE.mercenary, levels.mercenaries)
+      return
+   end
+   local fact = world.fact_of(best.definition) :: world.Fact
+   local ahead =
+      math.ceil((world.turn_seconds * levels.stride + HIRED_SPARE) / math.max(0.1, fact.build_seconds))
+   train(world.ROLE.diplomacy, best.definition, #hosts * math.max(QUEUED, ahead), nil, ahead)
+end
+
+-- Light infantry and roundshiers are hired together: one for one while
+-- there is gold, and while it is short a roundshier to every four, for he
+-- costs three times as much. One for one on a poor stock the town had 160
+-- soldiers against 240, and lost to them.
+local PAIR_GOLD = 3000
+local PAIR_SHORT = 4
+local PAIR = { "lightinfantrydip", "roundshierdip" }
+
+local function found_light(found: { Hired }): string
+   for _, one in found do
+      if short_name(one.definition) == PAIR[1] then
+         return one.definition
+      end
+   end
+   return found[1].definition
+end
+
+local function hire_pair(spare: number): boolean
+   local hosts = world.standing(world.ROLE.diplomacy)
+   local found: { Hired } = {}
+   local seconds, gold = 0, 0
+   for _, one in offered() do
+      if table.find(PAIR, short_name(one.definition)) then
+         local fact = world.fact_of(one.definition)
+         found[#found + 1] = one
+         seconds += if fact then fact.build_seconds else 1
+         gold += one.gold
+      end
+   end
+   if #hosts == 0 or #found == 0 then
+      return false
+   end
+   local ahead = math.ceil((world.turn_seconds * levels.stride + HIRED_SPARE) / math.max(0.1, seconds))
+   local each = math.max(2, ahead)
+   while each > 1 and gold * each * #hosts > spare do
+      each -= 1
+   end
+   local short = #found > 1 and spare < PAIR_GOLD
+   for _, one in found do
+      local want = each
+      if short then
+         -- One roundshier, once the light foot is so many ahead of him.
+         want = if short_name(one.definition) == PAIR[1]
+            then math.max(PAIR_SHORT, ahead * 2)
+            elseif strength_of(one.definition) * PAIR_SHORT
+               < strength_of(found_light(found)) then 1
+            else 0
+      end
+      for _, host in hosts do
+         local items = world.ordered[host.id]
+         local queued = items and items[one.definition] or 0
+         if queued < want then
+            train(world.ROLE.diplomacy, one.definition, want - queued, host, want)
+         end
+      end
+   end
+   return true
+end
+
 function lines.mercenaries()
    if crowded then
       return
@@ -458,7 +707,16 @@ function lines.mercenaries()
    -- time, so it takes a trickle of gold, and for that gold nothing brings
    -- as much. A dearer mercenary leaves the research that waits its gold
    -- (economy/research.luau): it is what emptied the stock.
-   spare -= research.gold
+   if not opening.muster or world.seconds >= strategy.peace_end then
+      spare -= research.gold
+   end
+   if hire_pair(spare) then
+      return
+   end
+   if levels.late_share > 0 then
+      hire(spare)
+      return
+   end
    local free = math.min(spare, left - opening.plan.mercenary_gold)
    local cheap = world.fact_of(world.of_role[world.ROLE.mercenary])
    local best: string?, most =
@@ -484,7 +742,9 @@ function lines.raiders()
    if crowded then
       return
    end
-   if strategy.short <= 0 then
+   -- One hired rider costs fifteen light foot: on a short stock the raid
+   -- waits, and the town keeps the army it can pay.
+   if strategy.short <= 0 or (plan.budget[Enums.ResourceKind.Gold] or 0) < PAIR_GOLD then
       return
    end
    for _, one in offered() do
@@ -509,6 +769,8 @@ function lines.cavalry()
       horse_looked = world.seconds
       local menu = c3.own.menu(stables[1].id)
       local best: string?, most = nil, 0
+      -- A stable trains shooters on horse wherever it has any.
+      local shooter: string?, sharpest = nil, 0
       if menu then
          for _, entry in menu.options do
             world.learn(entry and entry.definition)
@@ -537,12 +799,31 @@ function lines.cavalry()
                local worth = intel.force_of(fact) / fact.build_seconds
                if fact.attack_range < 8 then
                   worth *= 1 + counters.mix().cavalry
+               elseif worth > sharpest then
+                  shooter, sharpest = entry.definition, worth
                end
                if worth > most then
                   best, most = entry.definition, worth
                end
             end
          end
+      end
+      best = shooter or best
+      -- The dragoons of the new century are the horse once it has come.
+      if menu then
+         for _, entry in menu.options do
+            if
+               entry
+               and entry.definition
+               and open_entry(entry)
+               and world.role_of(entry.definition) == world.ROLE.dragoon18
+            then
+               best = entry.definition
+            end
+         end
+      end
+      if best ~= horse then
+         c3.report("horse", { kind = best or "" })
       end
       horse = best
    end

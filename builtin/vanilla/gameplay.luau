@@ -1053,12 +1053,21 @@ for index, row in ipairs(original.gathering) do
       amounts = AMOUNTS[row.resource],
    }
 end
--- Key colours for 16 players (0..15) plus mercenaries (16): the game's
--- own, then white, magenta and grey where it gives none.
+-- Key colours for 25 players (0..24) plus mercenaries (25): the game's
+-- own, then these where it gives none.
 local DEFAULT_EXTENDED_COLORS: { [number]: C3PlayerColor } = {
    [15] = { red = 232 / 255, green = 232 / 255, blue = 238 / 255 },
    [16] = { red = 212 / 255, green = 48 / 255, blue = 212 / 255 },
    [17] = { red = 120 / 255, green = 120 / 255, blue = 120 / 255 },
+   [18] = { red = 24 / 255, green = 32 / 255, blue = 120 / 255 },
+   [19] = { red = 214 / 255, green = 255 / 255, blue = 40 / 255 },
+   [20] = { red = 104 / 255, green = 12 / 255, blue = 60 / 255 },
+   [21] = { red = 12 / 255, green = 84 / 255, blue = 36 / 255 },
+   [22] = { red = 255 / 255, green = 172 / 255, blue = 130 / 255 },
+   [23] = { red = 196 / 255, green = 160 / 255, blue = 255 / 255 },
+   [24] = { red = 224 / 255, green = 206 / 255, blue = 150 / 255 },
+   [25] = { red = 176 / 255, green = 255 / 255, blue = 200 / 255 },
+   [26] = { red = 14 / 255, green = 14 / 255, blue = 14 / 255 },
 }
 -- The locale key naming each colour, by the same index.
 local COLOR_NAMES = {
@@ -1079,10 +1088,18 @@ local COLOR_NAMES = {
    "white",
    "magenta",
    "grey",
+   "navy",
+   "lime",
+   "burgundy",
+   "dark_green",
+   "peach",
+   "lavender",
+   "sand",
+   "mint",
 }
 local playerColors: { C3PlayerColor } = {}
 local stockColors = original.interface.player_colors
-for index = 1, math.max(#stockColors, 17) do
+for index = 1, math.max(#stockColors, 26) do
    local entry = stockColors[index]
       or DEFAULT_EXTENDED_COLORS[index]
       or fail("no colour for player " .. index)

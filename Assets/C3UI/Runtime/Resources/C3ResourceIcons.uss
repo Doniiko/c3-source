@@ -1,13 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-C3-Exception */
 /* Copyright (C) C3 contributors */
 
+/* What every plate of the HUD column stands on: the look of the tooltip's
+   frame in one box. Its nine tiles a plate cost a millisecond of the frame
+   over a base. */
+.c3-hud-plate {
+    background-color: rgba(20, 20, 20, 0.95);
+    border-width: 2px;
+    border-color: rgb(0, 0, 0);
+    border-radius: 9px;
+}
+
 /* A built mine's count in its HUD column (C3ResourceIconsElement): the
-   tooltip's frame and text, its bottom middle on the column's next spot. */
+   tooltip's text on a plate, its bottom middle on the column's next spot. */
 .c3-mine-count {
     position: absolute;
     flex-direction: row;
     align-items: center;
-    padding: 6px 11px;
+    padding: 4px 9px;
     translate: -50% -100%;
     transform-origin: 50% 100%;
 }
@@ -27,13 +37,37 @@
     margin: -3px 5px -3px -3px;
 }
 
+/* What a storage takes in a second, resource by resource. */
+.c3-income > .c3-income-icon {
+    width: 22px;
+    height: 22px;
+    margin: -3px 4px -3px 6px;
+}
+.c3-income > .c3-income-unit {
+    color: var(--c3-text-secondary);
+}
+.c3-income > .c3-income-none {
+    color: var(--c3-text-secondary);
+}
+
+/* A building that trains an army trains nothing: a red plate. */
+.c3-hud-plate.c3-status-badge-idle {
+    background-color: rgba(128, 20, 16, 0.88);
+    border-width: 2px;
+    border-color: rgb(214, 48, 38);
+    border-radius: 4px;
+}
+.c3-status-badge.c3-status-badge-idle > .c3-status-badge-queued {
+    color: var(--c3-text-light);
+}
+
 /* A building's research or production and a transport's passengers over
-   them, at the mine count's size: its frame, padding, 24px icon and text. */
+   them, at the mine count's size: its plate, padding, 24px icon and text. */
 .c3-status-badge {
     position: absolute;
     flex-direction: row;
     align-items: center;
-    padding: 6px 11px;
+    padding: 4px 9px;
     translate: -50% -100%;
     transform-origin: 50% 100%;
 }
@@ -46,9 +80,15 @@
     width: 24px;
     height: 24px;
 }
-.c3-status-badge-main > .c3-unit-meter-framed {
+.c3-status-badge-meter {
     width: 24px;
-    height: 5px;
+    height: 4px;
+    background-color: rgb(70, 70, 70);
+}
+.c3-status-badge-fill {
+    height: 100%;
+    background-color: var(--c3-text-production);
+    transform-origin: 0 50%;
 }
 .c3-status-badge-repeat,
 .c3-status-badge-stall {

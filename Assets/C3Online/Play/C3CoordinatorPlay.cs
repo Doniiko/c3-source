@@ -163,6 +163,19 @@ namespace C3Presentation
             return (joined.Through(this), null, false);
         }
 
+        public C3MatchRoomStanding? Standing(C3RememberedMatch match)
+        {
+            if (!Reaches(match) || WelcomedClient is not { RoomsLoaded: true } client ||
+                client.Server.ToString() != match.Coordinator) return null;
+            // A room waits for a host whose socket is gone; two minutes later it is gone too.
+            bool gone = !client.Rooms.TryGetValue(match.Room, out C3CentralListing room) ||
+                room.status == C3CentralRoomStatus.Waiting;
+            foreach (C3CentralListing listing in client.Rooms.Values)
+                if (listing.continues == match.Room && !listing.started && listing.status == C3CentralRoomStatus.Active)
+                    return new C3MatchRoomStanding(gone, listing.room, listing.host, listing.password);
+            return new C3MatchRoomStanding(gone);
+        }
+
         public void SetStatus(string status) => presence?.SetStatus(status);
 
         public void Update() => presence?.Update();

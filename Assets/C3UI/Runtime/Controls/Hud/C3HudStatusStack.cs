@@ -13,12 +13,16 @@ namespace C3UI.Controls.Hud
         private readonly C3Image objectivesIcon;
         private readonly Button peasants;
         private readonly Button mines;
+        private readonly Button producers;
+        private readonly C3Image producersIcon;
         public event System.Action? ObjectivesClicked;
         public event System.Action<EventModifiers, int>? IdlePeasantsClicked;
         public event System.Action<EventModifiers, int>? IdleMinesClicked;
+        public event System.Action<EventModifiers, int>? IdleProducersClicked;
         public C3HudStatusStack()
         {
             AddToClassList("c3-hud-status-stack");
+            pickingMode = PickingMode.Ignore;
             C3Tooltip.Prefer(this, C3TooltipPlacement.Beside);
             // Mission objectives scroll toggle sits at the top of the left rail
             // right below the population house icon, only shown in missions.
@@ -28,6 +32,20 @@ namespace C3UI.Controls.Hud
             objectivesIcon = objectives.Q<C3Image>();
             peasants = AddStatus("icons.control.idlepeasants", "idle-peasants");
             mines = AddStatus("icons.control.idlemines", "idle-mines");
+            // Beside the idle peasants, so the lists under the stack stay where they are.
+            producers = AddStatus("icons.unit.empty", "idle-producers");
+            var idle = new VisualElement { pickingMode = PickingMode.Ignore };
+            idle.style.flexDirection = FlexDirection.Row;
+            Insert(IndexOf(peasants), idle);
+            idle.Add(peasants);
+            idle.Add(producers);
+            peasants.style.flexShrink = producers.style.flexShrink = 0;
+            producers.style.marginLeft = 4;
+            producers.style.display = DisplayStyle.None;
+            Label number = producers.Q<Label>("count");
+            number.style.fontSize = 18;
+            number.style.color = Color.white;
+            producersIcon = producers.Q<C3Image>();
             objectives.RegisterCallback<ClickEvent>(evt =>
             {
                 if (evt.button == 0) ObjectivesClicked?.Invoke();
@@ -39,6 +57,10 @@ namespace C3UI.Controls.Hud
             mines.RegisterCallback<ClickEvent>(evt =>
             {
                 if (evt.button == 0) IdleMinesClicked?.Invoke(evt.modifiers, evt.clickCount);
+            });
+            producers.RegisterCallback<ClickEvent>(evt =>
+            {
+                if (evt.button == 0) IdleProducersClicked?.Invoke(evt.modifiers, evt.clickCount);
             });
         }
 
@@ -83,6 +105,17 @@ namespace C3UI.Controls.Hud
             mines.Q<Label>("count").text = idleMines > 0 ? idleMines.ToString() : string.Empty;
             peasants.EnableInClassList("c3-hud-no-idle-workers", idlePeasants == 0);
             mines.EnableInClassList("c3-hud-no-idle-mines", idleMines == 0);
+        }
+
+        // The barracks, stables and depots that train nothing, under the icon
+        // of the one a click shows next; an empty icon hides the button.
+        public void SetIdleProducers(int count, string icon)
+        {
+            producers.style.display = icon.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            if (icon.Length == 0) return;
+            if (producersIcon.Source != icon) producersIcon.Source = icon;
+            producersIcon.style.opacity = count == 0 ? .4f : 1f;
+            producers.Q<Label>("count").text = count > 0 ? count.ToString() : string.Empty;
         }
     }
 }

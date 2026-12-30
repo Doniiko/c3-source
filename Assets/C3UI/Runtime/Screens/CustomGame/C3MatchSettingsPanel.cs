@@ -48,15 +48,17 @@ namespace C3UI.Screens.CustomGame
             ("patrol", "rule-fields-left", null, null),
             ("capture", "rule-fields-left", null, null),
             ("capture-outcome", "rule-fields-left", null, null),
-            ("downloads", "rule-fields-left", null, null),
             ("market-dip", "rule-fields-right", "@ui.custom_game.economy", "@ui.custom_game.market_diplomacy"),
             ("resource-transfers", "rule-fields-right", null, null),
+            ("treaties", "rule-fields-right", null, null),
             ("shortages", "rule-fields-right", null, null),
             ("limit", "rule-fields-right", null, null),
             ("victory", "rule-fields-right", "@ui.custom_game.match_flow", null),
             ("time-limit", "rule-fields-right", null, null),
             ("defeat", "rule-fields-right", null, null),
             ("game-speed", "rule-fields-right", null, null),
+            ("auto-speed", "rule-fields-right", null, null),
+            ("auto-speed-floor", "rule-fields-right", null, null),
             ("pauses", "rule-fields-right", null, null),
             ("start-paused", "rule-fields-right", null, null),
             ("cheats", "rule-fields-right", null, null),
@@ -302,7 +304,7 @@ namespace C3UI.Screens.CustomGame
                     fieldLabels[row.Key] = fieldLabel;
                     // A rule whose label alone does not say what it does
                     // explains itself in its label's .hint text.
-                    if (row.Key is "spectator-view" or "spectators" or "spectator-delay" or "squads-in-ships" or "helpers" or "unreachable-construction")
+                    if (row.Key is "spectator-view" or "spectators" or "spectator-delay" or "squads-in-ships" or "helpers" or "unreachable-construction" or "auto-speed" or "auto-speed-floor")
                     {
                         string label = options.Find(row.Key)!.Label;
                         buttonTooltip.Bind(control.labelElement, () => new C3TooltipContent(
@@ -688,9 +690,9 @@ namespace C3UI.Screens.CustomGame
         private bool NeedsPoints => C3SpawnAssignment.NeedsPoints(Teams, StartMode);
         // The start points the playing countries take: one each, or one a
         // team when allies share; and the fewest they can take.
-        private int Starts => roster.Count == 0 ? players : Math.Max(1, C3SpawnAssignment.Starts(Teams, StartMode));
+        private int Starts => roster.Count == 0 ? players : Math.Max(1, C3SpawnAssignment.Starts(Teams, StartMode, Map.MostStarts));
         // Before the roster arrives nothing is known to need more than one.
-        private int Least => roster.Count == 0 ? 1 : Math.Max(1, C3SpawnAssignment.Least(Teams, StartMode));
+        private int Least => roster.Count == 0 ? 1 : Math.Max(1, C3SpawnAssignment.Least(Teams, StartMode, Map.MostStarts));
         private (int Starts, C3StartPositions Mode)? shownStarts;
 
         // The roster or Start positions changed: Auto takes as many start
@@ -758,7 +760,7 @@ namespace C3UI.Screens.CustomGame
             if (!externalAssignments && StartMode != C3StartPositions.Manual)
             {
                 IReadOnlyList<GeneratorVector2> points = GeneratedMap?.PlayerSpawns ?? new GeneratorVector2[Map.Parameters(Starts).Players];
-                if (points.Count >= Starts)
+                if (points.Count >= Least)
                 {
                     int[] drawn = C3SpawnAssignment.Draw(points, Teams, assignmentSeed, StartMode);
                     Array.Fill(assignments, -1);
@@ -847,8 +849,9 @@ namespace C3UI.Screens.CustomGame
         {
             IReadOnlyList<GeneratorVector2> points = GeneratedMap?.PlayerSpawns ?? new GeneratorVector2[Map.Parameters(Starts).Players];
             // Fewer points than players: a team to a point.
-            C3StartPositions draw = points.Count < Teams.Length ? C3StartPositions.AlliesShare : C3StartPositions.Random;
-            if (points.Count < C3SpawnAssignment.Starts(Teams, draw)) return;
+            C3StartPositions draw = points.Count < C3SpawnAssignment.Least(Teams, C3StartPositions.Random, Map.MostStarts)
+                ? C3StartPositions.AlliesShare : C3StartPositions.Random;
+            if (points.Count < C3SpawnAssignment.Least(Teams, draw, Map.MostStarts)) return;
             int[] drawn = C3SpawnAssignment.Draw(points, Teams, seeds.Next(1, int.MaxValue), draw);
             int[] proposed = Enumerable.Repeat(-1, C3LobbyState.MaximumPlayers).ToArray();
             for (int i = 0; i < roster.Count; i++) proposed[roster[i].Seat] = drawn[i];
@@ -945,7 +948,7 @@ namespace C3UI.Screens.CustomGame
                     value = Math.Max(int.Parse(value), Least).ToString();
                 if (option.Takes(value)) values[option.Key] = value;
             }
-            string defaultSpeed = C3LastGameSettings.DefaultGameSpeed(process, presets);
+            string defaultSpeed = C3LastGameSettings.DefaultGameSpeed(process, presets, saved);
             if (options.Find("game-speed") is { } speedOption && speedOption.Takes(defaultSpeed))
                 values["game-speed"] = defaultSpeed;
             TakeSelects();

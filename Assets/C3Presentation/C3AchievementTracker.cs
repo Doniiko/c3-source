@@ -345,6 +345,12 @@ namespace C3Presentation
         private C3ClientReplicationReceiveSystem? replication;
         private C3NetworkTransportSystem? transport;
         private C3AchievementDecision decision = new();
+        // The rules walk the whole history and every research done: they read
+        // the player's own statistics, not another country's, some times a
+        // minute rather than at each packet. The result reads them once more.
+        private const double ProgressSeconds = 2;
+        private C3PlayerStatistics? progressed;
+        private double nextProgress;
 
         public C3AchievementTracker(C3Process process, C3MatchRuntime matches,
             Func<IReadOnlyList<C3AchievementDefinition>> catalog)
@@ -371,6 +377,8 @@ namespace C3Presentation
             replication = client?.World.GetExistingSystemManaged<C3ClientReplicationReceiveSystem>();
             transport = client?.World.GetExistingSystemManaged<C3NetworkTransportSystem>();
             decision = new C3AchievementDecision();
+            progressed = null;
+            nextProgress = 0;
             if (client == null) return;
             client.Players.ResultsChanged += ResultChanged;
             // The results may come before the join says which country is
@@ -384,6 +392,11 @@ namespace C3Presentation
 
         private void StatisticsChanged()
         {
+            if (client == null || Time.realtimeSinceStartupAsDouble < nextProgress) return;
+            C3PlayerStatistics? own = replication?.Statistics?.Players.GetValueOrDefault(client.Players.PrimarySlot.Value);
+            if (ReferenceEquals(own, progressed)) return;
+            progressed = own;
+            nextProgress = Time.realtimeSinceStartupAsDouble + ProgressSeconds;
             try
             {
                 if (Facts(deciding: false) is { } facts) C3AchievementRules.Progress(facts, catalog(), process.Achievements);

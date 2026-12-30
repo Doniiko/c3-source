@@ -241,6 +241,23 @@ namespace C3World
                 ? stats.PingMilliseconds
                 : 0;
 
+        // The way to the server: its round trip and the share of packets that
+        // arrive on the worse side, negative while unmeasured. Null without a
+        // network link.
+        internal (int Ping, float Quality)? ServerLink =>
+            serverConnected && link!.TryGetStats(serverConnection, out C3LinkStats stats)
+                ? (stats.PingMilliseconds, stats.QualityLocal < 0f ? stats.QualityRemote
+                    : stats.QualityRemote < 0f ? stats.QualityLocal : Math.Min(stats.QualityLocal, stats.QualityRemote))
+                : null;
+
+        // The connection to the server for the performance log: the share of
+        // packets that arrive on this side and on the server's, and how long
+        // a message queued now would wait. Empty without a network link.
+        internal string ServerLinkStatistics =>
+            serverConnected && link!.TryGetStats(serverConnection, out C3LinkStats stats)
+                ? FormattableString.Invariant($" quality={stats.QualityLocal:F3}/{stats.QualityRemote:F3} send_queue={stats.QueueTimeMicroseconds / 1000}ms in={stats.InBytesPerSecond / 1024:F0}KB/s out={stats.OutBytesPerSecond / 1024:F0}KB/s")
+                : string.Empty;
+
         // The peers of a server, or the server (peer 0) of a client, with a
         // network connection; in-process peers have no statistics.
         internal IEnumerable<int> NetworkPeerIds => peerConnections.Keys;

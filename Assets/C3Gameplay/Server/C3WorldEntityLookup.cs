@@ -27,6 +27,9 @@ namespace C3Gameplay
         // changed while it stays the same, so a command naming many entities
         // reads the query's chunks once, not once an entity.
         private int checkedOrder;
+        // Just before the last synchronization: chunks whose entities have
+        // not changed since then hold nobody new.
+        private uint orderBefore;
         private bool initialized;
 
         public Entity this[ulong id] => entitiesById[id];
@@ -49,6 +52,46 @@ namespace C3Gameplay
 
             query.CompleteDependency();
             int count = query.CalculateEntityCount();
+            FindAdded(manager, query, count, initialized ? orderBefore : 0);
+            // Every member of the query is one of members or added, so equal
+            // counts mean nobody left it.
+            if (members.Count() + added.Length != count)
+            {
+                RemoveGone(query);
+                // Chunks moved in whole may keep the order they came with.
+                if (members.Count() + added.Length != count) FindAdded(manager, query, count, 0);
+            }
+            // Doubling: an exact fit rehashes the whole map at every spawn.
+            if (members.Capacity < count) members.Capacity = math.max(count, members.Capacity * 2);
+            if (nativeEntitiesById.Capacity < count) nativeEntitiesById.Capacity = math.max(count, nativeEntitiesById.Capacity * 2);
+            foreach (Entity entity in added)
+            {
+                ulong id = manager.GetComponentData<WorldEntityIdentity>(entity).Id.Value;
+                members.Add(entity, id);
+                entitiesById[id] = entity;
+                nativeEntitiesById[id] = entity;
+            }
+            indexedMembership = membership;
+            orderBefore = manager.GlobalSystemVersion - 1;
+            initialized = true;
+        }
+
+        // orderVersion: chunks unchanged since it are passed over; 0 reads all.
+        private void FindAdded(EntityManager manager, EntityQuery query, int count, uint orderVersion)
+        {
+            added.Clear();
+            added.Capacity = math.max(added.Capacity, count);
+            new FindAddedEntities
+            {
+                Members = members,
+                Added = added,
+                Entities = manager.GetEntityTypeHandle(),
+                OrderVersion = orderVersion
+            }.Run(query);
+        }
+
+        private void RemoveGone(EntityQuery query)
+        {
             removed.Clear();
             removed.Capacity = math.max(removed.Capacity, members.Count());
             new FindRemovedEntities { Members = members, Mask = query.GetEntityQueryMask(), Removed = removed }.Run();
@@ -62,26 +105,6 @@ namespace C3Gameplay
                 }
                 members.Remove(entity);
             }
-            // Doubling: an exact fit rehashes the whole map at every spawn.
-            if (members.Capacity < count) members.Capacity = math.max(count, members.Capacity * 2);
-            if (nativeEntitiesById.Capacity < count) nativeEntitiesById.Capacity = math.max(count, nativeEntitiesById.Capacity * 2);
-            added.Clear();
-            added.Capacity = math.max(added.Capacity, count);
-            new FindAddedEntities
-            {
-                Members = members,
-                Added = added,
-                Entities = manager.GetEntityTypeHandle()
-            }.Run(query);
-            foreach (Entity entity in added)
-            {
-                ulong id = manager.GetComponentData<WorldEntityIdentity>(entity).Id.Value;
-                members.Add(entity, id);
-                entitiesById[id] = entity;
-                nativeEntitiesById[id] = entity;
-            }
-            indexedMembership = membership;
-            initialized = true;
         }
 
         public void Dispose()
@@ -113,10 +136,12 @@ namespace C3Gameplay
             [ReadOnly] public NativeParallelHashMap<Entity, ulong> Members;
             public NativeList<Entity> Added;
             [ReadOnly] public EntityTypeHandle Entities;
+            public uint OrderVersion;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex,
                 bool useEnabledMask, in v128 chunkEnabledMask)
             {
+                if (OrderVersion != 0 && !chunk.DidOrderChange(OrderVersion)) return;
                 NativeArray<Entity> entities = chunk.GetNativeArray(Entities);
                 var enumerator = new ChunkEntityEnumerator(useEnabledMask, chunkEnabledMask, chunk.Count);
                 while (enumerator.NextEntityIndex(out int index))

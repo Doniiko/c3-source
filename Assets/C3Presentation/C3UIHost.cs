@@ -270,6 +270,7 @@ namespace C3Presentation
             mainMenu.RejoinRequested += RejoinMatch;
             mainMenu.AbandonRequested += AbandonRejoin;
             mainMenu.StopServerRequested += () => session.Rejoins.Offered?.StopServer();
+            mainMenu.HandoverRequested += TakeOverFromMenu;
             session.Rooms.SpectatorRequestsChanged += OnSpectatorRequestsChanged;
             session.Missions.Launcher = LaunchMissionContinuation;
             session.Flow.Dropped += OnMatchDropped;
@@ -278,9 +279,21 @@ namespace C3Presentation
             session.Flow.HostedServerStopped += OnHostedServerStopped;
             session.Flow.Ended += OnMatchEnded;
             session.Match.Changed += SyncMatchContent;
+            TakeOriginalHotkeys();
             ShowMainMenu();
             ListenForLinks();
             StartDiscord();
+        }
+
+        // The player's keys of the original game, the first time it is found.
+        private void TakeOriginalHotkeys()
+        {
+            C3SettingsValues values = process.Settings.Current;
+            if (C3OriginalHotkeys.TakeOnce(values.Hotkeys, gameRoot, process.UserData.Root,
+                    C3OriginalHotkeys.PlayerFile, Debug.Log) is not { } keys) return;
+            values.Hotkeys = keys;
+            try { process.Settings.Save(values); }
+            catch (Exception exception) { Debug.LogException(exception); }
         }
 
         private void ShowMainMenu()
@@ -352,6 +365,7 @@ namespace C3Presentation
             using C3MatchFlow.Transition? transition = session.Flow.TryBeginTransition();
             if (transition == null) return;
             C3RememberedMatch match = session.Rejoins.ForgetAbandoned();
+            session.Backups.Delete(match.Room);
             gameMenu?.SetBusy(true);
             bool given;
             try
@@ -406,10 +420,19 @@ namespace C3Presentation
             }
         }
 
+        // When texts without a panel may be looked for again (C3OrphanTexts).
+        private float orphanTextsAt;
+
         private void Update()
         {
             // The editor bar's Scenario menu follows the scenario.
             ShowScenarioBar();
+            if (Time.unscaledTime >= orphanTextsAt && C3LogGuard.TakeOrphanTexts())
+            {
+                C3OrphanTexts.Remove();
+                orphanTextsAt = Time.unscaledTime + 1f;
+            }
+            UpdateTreaties();
             session.Rooms.Update();
             FlushPendingSpectatorRequests();
             // An external watch is a match too: its stream carries the roster.
@@ -418,6 +441,7 @@ namespace C3Presentation
                 is { } playersClient)
                 playersHud.PlayersSource = () => PlayersOverlayRows(playersClient);
             session.Rejoins.Update(session.Flow.Transitioning);
+            session.Backups.Update(session.Flow.Transitioning);
             multiplayer?.Update();
             hostRoom?.Update();
             joinRoom?.Update();
@@ -427,6 +451,7 @@ namespace C3Presentation
             deferred = null;
             next?.Invoke();
             OpenPendingLink();
+            AskPlayerName();
             process.Settings.HelpersOff = BindsHelpers(MatchClient());
             if (MatchClient()?.Editing.TakeCheatsRequest() is { } cheatsOpen)
             {

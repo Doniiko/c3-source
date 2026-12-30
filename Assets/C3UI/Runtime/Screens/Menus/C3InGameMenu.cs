@@ -223,6 +223,18 @@ namespace C3UI.Screens.Menu
             transferButton.SetEnabled(!busy && transferAllies.Count + transferOthers.Count > 0);
         }
 
+        // The treaties' button, under the resources': only in a match whose
+        // rules allow them.
+        public void OfferTreaties(Action open)
+        {
+            var button = new C3Button { name = "treaties" };
+            button.SetCaptionKey("ui.treaty.title", "Treaties");
+            button.clicked += open;
+            VisualElement group = transferButton.parent;
+            group.Insert(group.IndexOf(transferButton) + 1, button);
+            (group as C3Flex)?.ApplyGap();
+        }
+
         private void OpenTransfer()
         {
             if (busy || TransferDialog != null || transferAllies.Count + transferOthers.Count == 0) return;
@@ -339,8 +351,8 @@ namespace C3UI.Screens.Menu
             SetBusy(false);
             status.text = string.IsNullOrWhiteSpace(message)
                 ? text.Key("ui.menu.leave_failed", "Unable to leave the session.")
-                : message;
-            status.tooltip = message ?? string.Empty;
+                : text.Refusal(message);
+            status.tooltip = string.IsNullOrWhiteSpace(message) ? string.Empty : status.text;
             status.style.display = DisplayStyle.Flex;
         }
 

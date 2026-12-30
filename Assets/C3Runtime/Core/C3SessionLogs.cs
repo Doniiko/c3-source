@@ -14,7 +14,9 @@ namespace C3Runtime
     // which shares this source, names each session's log and prunes the rest.
     public static class C3SessionLogs
     {
-        public const int SessionLogsKept = 10;
+        // Enough that the log of a match friends ask about a few days later
+        // is still there: one is a few hundred kilobytes.
+        public const int SessionLogsKept = 50;
         public const string FolderName = "Logs";
         private const string Prefix = "Player-";
 

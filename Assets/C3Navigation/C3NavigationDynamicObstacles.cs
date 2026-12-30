@@ -493,6 +493,8 @@ namespace C3Navigation
     {
         private static readonly ProfilerMarker TopologyUpdateMarker = new("C3.Navigation.Topology.Update");
         private const int TopologyUpdateHalfExtentCells = 12;
+        // Twice a piece's own rectangle.
+        private const int MergedTopologyUpdateCells = TopologyUpdateHalfExtentCells * 4;
 
         private readonly Dictionary<Entity, AppliedObstacle> applied = new();
         private readonly Dictionary<int, Dictionary<Entity, int>> cellOwners =
@@ -1103,8 +1105,34 @@ namespace C3Navigation
             using var scope = TopologyUpdateMarker.Auto();
             ref C3NavigationTopologyRuntime runtimeTopology = ref EntityManager
                 .GetComponentDataRW<C3NavigationTopologyRuntime>(mapEntity).ValueRW;
+            MergeTopologyUpdates();
             runtimeTopology.UpdateBatch(ref map, DynamicTags, topologyUpdates.AsArray());
             topologyUpdates.Clear();
+        }
+
+        // Pieces of one wall change the map in the same update, and their
+        // rectangles lie nearly on top of one another: a run of overlapping
+        // ones is rebuilt as one, while it stays small.
+        private void MergeTopologyUpdates()
+        {
+            int last = 0;
+            for (int index = 1; index < topologyUpdates.Length; index++)
+            {
+                TopologyUpdateBounds previous = topologyUpdates[last];
+                TopologyUpdateBounds next = topologyUpdates[index];
+                TopologyUpdateBounds merged = previous;
+                merged.Include(next);
+                if (previous.IsValid && next.IsValid &&
+                    next.MinimumColumn <= previous.MaximumColumn && next.MaximumColumn >= previous.MinimumColumn &&
+                    next.MinimumRow <= previous.MaximumRow && next.MaximumRow >= previous.MinimumRow &&
+                    merged.MaximumColumn - merged.MinimumColumn < MergedTopologyUpdateCells &&
+                    merged.MaximumRow - merged.MinimumRow < MergedTopologyUpdateCells)
+                    topologyUpdates[last] = merged;
+                else
+                    topologyUpdates[++last] = next;
+            }
+
+            topologyUpdates.Length = last + 1;
         }
 
         private void RecordChangedFootprint(ref C3NavigationMapBlob map, IReadOnlyList<int> cells)

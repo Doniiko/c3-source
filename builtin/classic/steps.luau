@@ -60,6 +60,8 @@ type Settings = {
    -- A shape's own mask files, game paths, in place of its terrain type's;
    -- how many points a mine is tried at.
    masks: { string }?,
+   -- Open land without a mask file: this many rows of as many start points.
+   rows: number?,
    mine_tries: number,
    -- Mixed seasons: season is the map's own, summer, looks the seasons
    -- it mixes, and seasons a season a cell.
@@ -127,6 +129,7 @@ local function settings(run: gen.GeneratorRun): Settings
       key1 = setup.seed_low,
       terrain = landmass.terrain or 0,
       masks = landmass.masks,
+      rows = landmass.rows,
       relief = picked.relief.value,
       mines = picked.mines.value,
       mine_tries = mines and mines.tries or MINE_TRIES,
@@ -257,9 +260,42 @@ local function read_mask(terrain: GeneratorTerrain, p: Settings, rng: number): M
    return open_mask(names[floor(gen.random(rng) * #names) + 1], p, count)
 end
 
--- The shape's mask: one of its own files where it gives them, drawn as a
--- terrain type's are, else one of its terrain type's.
+-- How far the outer rows of start points stand from the map's edge, as a
+-- share of its side: half of what lies between two rows, near enough, so
+-- every start point has as much ground around it.
+local ROW_MARGIN = 62 / 640
+
+-- Open land with start points in even rows.
+local function open_land(p: Settings, rows: number): Mask
+   local width, height = p.width, p.height
+   local image = buffer.create(width * height * 4)
+   for at = 0, width * height - 1 do
+      writeu8(image, at * 4 + 3, 255)
+   end
+   local spawns: { Point } = {}
+   for row = 0, rows - 1 do
+      for column = 0, rows - 1 do
+         local across = ROW_MARGIN + column / (rows - 1) * (1 - 2 * ROW_MARGIN)
+         local down = ROW_MARGIN + row / (rows - 1) * (1 - 2 * ROW_MARGIN)
+         spawns[#spawns + 1] =
+            vec.xz(round(across * width) - width // 2, round(down * height) - height // 2)
+      end
+   end
+   return {
+      name = `{rows * rows}pl_land`,
+      image = image,
+      width = width,
+      height = height,
+      spawns = spawns,
+   }
+end
+
+-- The shape's mask: open land of its own, or one of its own files where it
+-- gives them, drawn as a terrain type's are, else one of its terrain type's.
 local function shape_mask(config: GeneratorConfig, p: Settings, rng: number): Mask
+   if p.rows then
+      return open_land(p, p.rows)
+   end
    local files = p.masks
    if not files then
       return read_mask(terrain_type(config, p, rng), p, rng)

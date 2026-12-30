@@ -9,6 +9,7 @@
 local Enums = require "@lib/enums"
 local vec = require "@lib/vec"
 local world = require "@pkg/world"
+local levels = require "@pkg/levels"
 type Point = world.Point
 type Entity = world.Entity
 local intel = require "@pkg/war/intel"
@@ -32,6 +33,7 @@ export type Job =
    | "landing"
    | "garrison"
    | "transit"
+   | "order"
 export type State = "gather" | "hold" | "march" | "engage" | "retreat" | "regroup"
 -- What a force is sent to do: stand at a point, or fight at one. leash:
 -- how far from home it may follow a fight; target: a building to bring
@@ -84,6 +86,9 @@ export type Force = {
    wave: { x: number, z: number, fx: number, fz: number }?,
    -- When the main army's formed charge was last aimed.
    charged: number,
+   -- When its horse was last aimed, and whether it was told to keep to the foot.
+   rode: number,
+   tied: boolean,
    -- When it last set out at an enemy target, and last attacked its building.
    launched: number,
    struck: number,
@@ -105,6 +110,10 @@ export type Force = {
    -- The enemy soldier the force goes at while the enemies round it stand
    -- across water from it (force.act).
    quarry: number?,
+   -- Since when the enemies left in its fight are few, and when it last
+   -- let such a fight go (force.act).
+   thin_since: number?,
+   eased: number,
 }
 
 local force = {
@@ -123,9 +132,11 @@ local force = {
 -- engages within this reach of its goal or of an enemy, gives up a fight
 -- when it has lost this share and its odds there are under these, and
 -- regroups for so many seconds.
-local GATHERED = 0.6
+local GATHERED = 0.75
 local GATHER_RADIUS = 30
 local GATHER_SECONDS = 45
+-- A player who sent it sees it stand: it leaves soon and closes up on the way.
+local ORDER_GATHER_SECONDS = 12
 local STEP = 45
 local STRUNG = 40
 -- A marching force gathers this far short of an enemy target before going
@@ -148,10 +159,19 @@ local DETOUR = 60
 local personality = require "@pkg/strategy/personality"
 local CHARGE_AIM_SECONDS = 20
 local CATCH_UP_SECONDS = 20
+-- A soldier is with his army while he stands this near the place his part
+-- was last sent to. An army with fewer of them than this share is drawn out:
+-- it gathers before it sets out, waits longer for its slowest on the way,
+-- and closes up for so many seconds before it meets an enemy that is not yet
+-- at it: sent on as it was, its head died before the rest had come. On the
+-- way it moves on once this share walks no further than LAG behind.
+local WITH = 30
+local TOGETHER = 0.7
+local KEEPING_UP = 0.85
+local CATCH_UP_STRUNG = 45
+local CLOSE_SECONDS = 12
 local STAGE = 45
 local STAGE_SECONDS = 60
--- The block a force stands in reaches this far for the root of its count.
-local BODY_A_MAN = 2.2
 local ENGAGE_REACH = 35
 local RETREAT_LOSS = 0.6
 local RETREAT_ODDS = 0.8
@@ -229,6 +249,8 @@ function force.new(id: number, job: Job, rally: Point): Force
       advanced = -math.huge,
       wave = nil,
       charged = -math.huge,
+      rode = -math.huge,
+      tied = false,
       launched = -math.huge,
       struck = -math.huge,
       fight_moves = 0,
@@ -239,6 +261,8 @@ function force.new(id: number, job: Job, rally: Point): Force
       back_reach = 0,
       back_odds = 0,
       quarry = nil,
+      thin_since = nil,
+      eased = -math.huge,
    }
 end
 
@@ -517,6 +541,14 @@ end
 -- what was told the same place is not told again, a force that reached its
 -- formation is left standing, and a part is sent only when its own place
 -- moved or it is new.
+local OVERSEAS: { [string]: boolean } = { landing = true, garrison = true, transit = true }
+-- How far from the border of its own ground a force keeps in peace, and
+-- how far over it an enemy still counts as come in.
+local BORDER_GAP = 12
+-- An enemy in peace is met only this far inside the border: a blow struck
+-- over it kills whoever strikes.
+local TRUCE_ROOM = 4
+
 local function form(
    f: Force,
    anchor: Point,
@@ -527,6 +559,10 @@ local function form(
 )
    if #f.parts == 0 then
       return
+   end
+   -- In peace one blow kills whoever stands on ground not his own.
+   if world.economy.peace and not OVERSEAS[f.job] then
+      anchor = world.within_border(anchor, BORDER_GAP)
    end
    local was = f.ordered
    local now = world.seconds
@@ -591,9 +627,34 @@ local function form(
    f.anchor = ground
 end
 
--- Whether a part of the block is further than LAG from the slot it was
+-- The share of the force that stands within so far of the place its part was
 -- last sent to: the targets form recorded, not a second layout.
+local function with(f: Force, reach: number): number
+   local near, all = 0, 0
+   for _, part in f.parts do
+      local sent = f.sent[part.key]
+      if sent == nil or part.arm == "guns" then
+         continue
+      end
+      for _, id in part.ids do
+         local unit = world.by_id[id]
+         if unit then
+            all += 1
+            if world.distance(unit, sent) <= reach then
+               near += 1
+            end
+         end
+      end
+   end
+   return if all > 0 then near / all else 1
+end
+
+-- Whether a part of the block is further than LAG from the slot it was
+-- last sent to.
 local function behind(f: Force): boolean
+   if f.job == "main" or f.job == "order" or f.job == "reserve" then
+      return with(f, LAG + SLOT_SLACK) < KEEPING_UP
+   end
    for _, part in f.parts do
       local sent = f.sent[part.key]
       if sent == nil then
@@ -758,21 +819,12 @@ local function step_toward(f: Force, goal: Goal, from: Point, step: number): Poi
    }
 end
 
--- How far round its anchor a force's block reaches: a large force stands
--- in a larger block.
-local function body_radius(f: Force): number
-   return math.max(GATHER_RADIUS, BODY_A_MAN * math.sqrt(f.count))
+local function gathered(f: Force): boolean
+   return with(f, LAG + SLOT_SLACK) >= GATHERED
 end
 
-local function gathered(f: Force, anchor: Point): boolean
-   local near = 0
-   local radius = body_radius(f)
-   for _, unit in f.units do
-      if world.distance(unit, anchor) <= radius then
-         near += 1
-      end
-   end
-   return near >= f.count * GATHERED
+local function strung(f: Force): boolean
+   return (f.job == "main" or f.job == "order" or f.job == "reserve") and with(f, WITH) < TOGETHER
 end
 
 local function facing_of(f: Force, goal: Goal?): Point
@@ -1155,6 +1207,16 @@ function force.turned_back_by(f: Force, toward: Point): boolean
    return world.distance(nearest, back_from) <= wide
 end
 
+-- Soldiers sent to an ally fight as the main army does, beside his.
+local function helps_ally(f: Force): boolean
+   -- So do those an allied player sent somewhere.
+   if f.job == "order" then
+      return true
+   end
+   local goal = f.goal
+   return f.job == "reserve" and goal ~= nil and string.sub(goal.key, 1, 5) == "ally:"
+end
+
 function force.defending_home(f: Force, goal: Goal?): boolean
    if goal ~= nil and goal.disengage then
       return false
@@ -1203,7 +1265,7 @@ function force.aim(f: Force, goal: Goal?)
       set(f, "hold", "no goal")
    elseif
       not resume
-      and f.spread > STRUNG
+      and (f.spread > STRUNG or strung(f))
       and world.distance(f.center, { x = goal.x, z = goal.z }) > STEP
    then
       set(f, "gather", goal.why)
@@ -1214,7 +1276,22 @@ end
 
 -- Only the melee squads go straight to the enemy mass. The other arms
 -- use that same contact point and the actual line as their reference.
-local function charge_formed(f: Force, at: Point, facing: Point)
+-- The foot and the horse of one army strike together. The horse is twice
+-- as fast: sent at the enemy with the foot it died there alone, and the
+-- foot after it. Until so many foot are this near the enemy it rides no
+-- further ahead of them than this, meeting what comes at them, and is
+-- told so again as they walk. Metres and seconds.
+local JOINT_FOOT = 40
+local JOINT_GAP = 26
+local JOINT_LEAD = 9
+local JOINT_AIM_SECONDS = 5
+local JOINT_STEP = 4
+local JOINT_RECALL = 22
+
+local function charge_formed(f: Force, at: Point, facing: Point, horse_only: boolean?)
+   if world.economy.peace and not OVERSEAS[f.job] then
+      at = world.within_border(at, BORDER_GAP / 2)
+   end
    local x, z, n, screen = 0, 0, 0, 0
    for _, part in f.parts do
       if part.key < 0 or part.key >= LOOSE_KEY then
@@ -1230,7 +1307,32 @@ local function charge_formed(f: Force, at: Point, facing: Point)
          end
       end
    end
+   -- The middle of all the foot, in squads and loose, and how near its
+   -- nearest part is to the enemy.
+   local joint = levels.late_share > 0
+   local fx, fz, foot, arrived = 0, 0, 0, 0
+   if joint then
+      for _, part in f.parts do
+         if part.arm ~= "line" and part.arm ~= "shot" then
+            continue
+         end
+         local px, pz, count = 0, 0, 0
+         for _, id in part.ids do
+            local unit = world.by_id[id]
+            if unit then
+               px, pz, count = px + unit.x, pz + unit.z, count + 1
+            end
+         end
+         if count > 0 then
+            fx, fz, foot = fx + px, fz + pz, foot + count
+            if world.distance({ x = px / count, z = pz / count }, at) <= JOINT_GAP then
+               arrived += count
+            end
+         end
+      end
+   end
    local front = if n > 0 then { x = x / n, z = z / n } else f.center
+   local waiting = foot >= JOINT_FOOT and arrived < math.min(foot / 2, 90)
    local direction = layout.toward(front, at, facing)
    local gap = world.distance(front, at)
    local supported = screen >= 18 and gap <= 26 and gap > 8
@@ -1252,8 +1354,15 @@ local function charge_formed(f: Force, at: Point, facing: Point)
       f.sent[key] = { x = to.x, z = to.z, attack = true }
    end
    for _, part in f.parts do
+      if horse_only and part.arm ~= "horse" then
+         continue
+      end
       if part.arm == "line" then
-         advance(part.ids, part.key, if n > 0 and part.key >= LOOSE_KEY then front else at)
+         advance(
+            part.ids,
+            part.key,
+            if n > 0 and part.key >= LOOSE_KEY and not joint then front else at
+         )
       elseif part.arm == "shot" then
          -- A drummer at the head of the squad has no shot of his own.
          local reach = 0
@@ -1270,6 +1379,48 @@ local function charge_formed(f: Force, at: Point, facing: Point)
          local back = if supported then math.min(6, reach * 0.35) else 0
          advance(part.ids, part.key, if back > 0 then offset(back, 0) else at)
       elseif part.arm == "horse" then
+         if waiting then
+            local middle = { x = fx / foot, z = fz / foot }
+            local on = layout.toward(middle, at, facing)
+            local lead = math.min(JOINT_LEAD, world.distance(middle, at))
+            local to = world.ground(on_map {
+               x = middle.x + on.x * lead,
+               z = middle.z + on.z * lead,
+            })
+            -- Told the same place again it would break off its blows.
+            local sent = f.sent[part.key]
+            -- Horse that rode on after what fled is called back without a
+            -- fight on the way: an attack-move back would never leave it.
+            local hx, hz, riders = 0, 0, 0
+            for _, id in part.ids do
+               local unit = world.by_id[id]
+               if unit then
+                  hx, hz, riders = hx + unit.x, hz + unit.z, riders + 1
+               end
+            end
+            if riders > 0 and world.distance({ x = hx / riders, z = hz / riders }, to) > JOINT_RECALL then
+               force.ordered(
+                  f,
+                  part.ids[1],
+                  c3.command.move { unit_ids = part.ids, to = vec.xz(to.x, to.z) }
+               )
+               f.sent[part.key] = { x = to.x, z = to.z, attack = false }
+               f.tied = true
+               continue
+            end
+            if
+               not (horse_only and f.tied and sent and sent.attack)
+               or world.distance({ x = sent.x, z = sent.z }, to) > JOINT_STEP
+            then
+               advance(part.ids, part.key, to)
+            end
+            f.tied = true
+            continue
+         end
+         if horse_only and not f.tied then
+            continue
+         end
+         f.tied = false
          if not supported or #part.ids < 8 then
             advance(part.ids, part.key, at)
             continue
@@ -1348,6 +1499,20 @@ local function charge_formed(f: Force, at: Point, facing: Point)
    end
 end
 
+-- What is few of a fight, for how long, how near its goal a force fights on
+-- all the same, and how long it leaves the few alone.
+local THIN_SHARE = 0.25
+local THIN_SECONDS = 15
+local THIN_ROOM = 40
+local THIN_AGAIN = 60
+-- A force a player sent somewhere does not follow an enemy that is so much
+-- further from the place than the force itself: it leaves a fight like that
+-- after so long and does not take it up again for a while.
+local ASIDE_ROOM = 15
+local ASIDE_SECONDS = 8
+local ASIDE_AGAIN = 30
+-- When a fight that goes on and on was last told of.
+local told_long = -math.huge
 function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
    if f.count == 0 then
       return
@@ -1357,14 +1522,17 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
    end
    local goal = f.goal
    local defending = force.defending_home(f, goal)
-   local on_home_ground = picture.home(f.center)
+   -- In peace an enemy on the own ground dies of the first blow, whatever
+   -- the odds, and one on his own is out of reach.
+   local truce = world.economy.peace and not OVERSEAS[f.job]
+   local on_home_ground = picture.home(f.center) or truce and world.own_side(f.center, 0)
    local now = world.seconds
    local facing = facing_of(f, goal)
    local reach = math.min(f.spread, STRUNG) + ENGAGE_REACH
    -- Odds count what the team remembers; a fight starts and ends with what it sees.
    local own_near, enemy_near = intel.forces(f.center, reach)
    if
-      f.job == "main"
+      (f.job == "main" or helps_ally(f))
       and goal
       and goal.kind == "attack"
       and enemy_near > 0
@@ -1418,6 +1586,9 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
          { known_buildings = true }
       ).reachable
    then
+      in_sight, seen_far, at_far = 0, 0, nil
+   end
+   if truce and at_far and not world.own_side(at_far, TRUCE_ROOM) then
       in_sight, seen_far, at_far = 0, 0, nil
    end
    local state = f.state
@@ -1494,7 +1665,8 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
    -- A force forming on the beach it landed on has the sea at its back:
    -- it fights there. Falling back, the first off the ferries walked away
    -- under fire and a wave bled hundreds before it had formed.
-   local forming = goal ~= nil and goal.key == "ashore:form"
+   -- Nor does a force a player sent somewhere: it does what it was told.
+   local forming = goal ~= nil and goal.key == "ashore:form" or f.job == "order"
    -- Off own ground a force does not take a fight it cannot win.
    if
       in_sight > 0
@@ -1511,9 +1683,24 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
 
    -- A fight comes to a force wherever it stands; in peace only on own
    -- ground, the one place peace lets it strike.
+   -- A body lets a fight go once what is left of it in reach is a small
+   -- share of its own strength, and does not take it up again for a while:
+   -- an army of two thousand stood ten minutes in a "fight" with a few
+   -- soldiers beyond a wall, and heard no goal the while.
+   local body = f.job == "main" or helps_ally(f)
+   local thin = body and in_sight < f.strength * THIN_SHARE
+   local aside = false
+   if f.job == "order" and goal and at_far then
+      local left = world.distance(f.center, goal)
+      aside = left > THIN_ROOM and world.distance(at_far, goal) > left + ASIDE_ROOM
+   end
    if
       in_sight > 0
       and state ~= "engage"
+      and not (thin and now - f.eased < THIN_AGAIN)
+      -- Sent somewhere by a player it does not turn aside for a few.
+      and not (thin and f.job == "order" and state == "march" and not in_contact(f))
+      and not (aside and (now - f.eased < ASIDE_AGAIN or not in_contact(f)))
       and (world.seconds >= strategy.peace_end or on_home_ground)
    then
       local leash = goal and goal.leash
@@ -1524,6 +1711,26 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
       end
    end
 
+   if state == "engage" and aside and goal and now - f.since >= ASIDE_SECONDS then
+      f.thin_since, f.eased = nil, now
+      f.route, f.ordered = nil, nil
+      set(f, "march", "on its way for an ally")
+      return
+   end
+   if state == "engage" and thin then
+      f.thin_since = f.thin_since or now
+      local arrived = goal ~= nil
+         and goal.kind == "attack"
+         and world.distance(f.center, { x = goal.x, z = goal.z }) <= THIN_ROOM
+      if goal and not arrived and now - (f.thin_since or now) >= THIN_SECONDS then
+         f.thin_since, f.eased = nil, now
+         f.route, f.ordered = nil, nil
+         set(f, "march", "few are left of the fight")
+         return
+      end
+   else
+      f.thin_since = nil
+   end
    if state == "engage" then
       local lost = f.strength < f.engaged_with * RETREAT_LOSS
       if
@@ -1538,6 +1745,29 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
          return
       end
       local seen, at = seen_far, at_far
+      if f.job == "main" and now - f.since >= 45 and now - told_long >= 30 then
+         told_long = now
+         c3.report("long-fight", {
+            since = math.round(now - f.since),
+            goal = goal and goal.key or "",
+            gx = goal and math.round(goal.x) or 0,
+            gz = goal and math.round(goal.z) or 0,
+            kind = goal and goal.kind or "",
+            x = math.round(f.center.x),
+            z = math.round(f.center.z),
+            ax = at and math.round(at.x) or 0,
+            az = at and math.round(at.z) or 0,
+            near = math.round(enemy_near),
+            own = math.round(own_near),
+            seen = math.round(seen),
+            in_sight = math.round(in_sight),
+            fire = at ~= nil and force.in_fire(at),
+            defending = defending,
+            reach = math.round(reach),
+            spread = math.round(f.spread),
+            held = hold_inside ~= nil,
+         })
+      end
       if seen == 0 or at == nil then
          -- At its target with no enemy in sight, a force brings the building down.
          -- Never in peace: a shot from off the enemy's ground at what stands
@@ -1611,7 +1841,7 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
             and picture.home(at)
          then HOME_CHARGE_ODDS
          else CHARGE_ODDS
-      if own_near < enemy_near * charge and not (goal and goal.target and seen == 0) then
+      if not truce and own_near < enemy_near * charge and not (goal and goal.target and seen == 0) then
          -- A stand off own ground that the enemy does not come on to is a
          -- slow bleed under its fire: the force steps back out of sight.
          if
@@ -1632,7 +1862,7 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
       -- line left most of it out of reach (ladder against the old Hetman,
       -- seeds 71 to 74 from both seats: squads in reach 15% -> 26%, town
       -- kill ratio 0.67 -> 0.89; a blob without squads made 0.78).
-      if (f.job :: string) == "main" then
+      if (f.job :: string) == "main" or helps_ally(f) then
          -- At a siege the army fights what comes out to it, not inside the
          -- town's fire (war/siege).
          if
@@ -1643,12 +1873,26 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
             form(f, { x = goal.x, z = goal.z }, facing, false)
             return
          end
+         if
+            f.charged == -math.huge
+            and now - f.since < CLOSE_SECONDS
+            and not defending
+            and not on_home_ground
+            and strung(f)
+            and not in_contact(f)
+         then
+            form(f, f.anchor or f.center, layout.toward(f.center, at, facing), false)
+            return
+         end
          local interval = if defending
             then CHARGE_AIM_SECONDS
             else personality.interval("contact", CHARGE_AIM_SECONDS, f.charged)
          if now - f.charged >= interval then
-            f.charged = now
+            f.charged, f.rode = now, now
             charge_formed(f, at, facing)
+         elseif levels.late_share > 0 and now - f.rode >= JOINT_AIM_SECONDS then
+            f.rode = now
+            charge_formed(f, at, facing, true)
          end
          return
       end
@@ -1710,7 +1954,8 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
    if state == "gather" then
       local anchor = f.ordered and { x = f.ordered.x, z = f.ordered.z } or f.center
       form(f, anchor, facing, false)
-      if gathered(f, anchor) or now - f.since >= GATHER_SECONDS then
+      local most = if f.job == "order" then ORDER_GATHER_SECONDS else GATHER_SECONDS
+      if gathered(f) or now - f.since >= most then
          set(f, "march", goal.why)
       end
       return
@@ -1730,8 +1975,9 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
       end
       -- The body moves from step to step at its slowest squad's pace: the
       -- next step waits until most of it reached the last.
-      -- Reinforcements walk straight to the army they join.
-      if f.job == "reserve" then
+      -- Reinforcements walk so too: each at his own pace they came to the
+      -- army one by one.
+      if f.job == "reserve" and not helps_ally(f) and goal.key ~= "join" then
          form(f, target, facing, false)
          return
       end
@@ -1762,6 +2008,8 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
          and not defending
          and not breaching
          and f.staged ~= goal.key
+         -- At the mark already it does not step back to form.
+         and (f.job ~= "order" or world.distance(f.center, target) > STAGE)
          and world.distance(f.center, target) <= STAGE + STEP
       then
          local toward = layout.toward(target, f.center)
@@ -1772,7 +2020,7 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
          local facing_in = layout.toward(stage, target, facing)
          local at_stage = was ~= nil
             and math.abs(was.x - stage.x) + math.abs(was.z - stage.z) <= STEP / 2
-         if at_stage and was and (gathered(f, stage) or now - was.at >= STAGE_SECONDS) then
+         if at_stage and was and (gathered(f) or now - was.at >= STAGE_SECONDS) then
             f.staged = goal.key
             f.engaged_with = f.strength
             set(f, "engage", "going in together")
@@ -1789,7 +2037,8 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
       -- so it goes at the slowest part's pace; each part follows its slot.
       local anchor = f.anchor or f.center
       local heading = if was then { x = was.fx, z = was.fz } else facing
-      if now - f.advanced >= CATCH_UP_SECONDS or not behind(f) then
+      local patience = if not defending and strung(f) then CATCH_UP_STRUNG else CATCH_UP_SECONDS
+      if now - f.advanced >= patience or not behind(f) then
          local next_point = step_toward(f, goal, anchor, ADVANCE)
          heading = layout.toward(anchor, next_point, heading)
          anchor = next_point

@@ -16,14 +16,14 @@ namespace C3World
         {
             if (randomNation && nation == null) throw new FormatException("Only a slot with a nation drew it.");
             _ = new C3RosterCountry(new PlayerSlotId(slot), bot, nameKey);
-            if (team is < 0 or > 8 || color is < 0 or > 15) throw new FormatException("Invalid slot team or color.");
+            if (team is < 0 or > 8 || color is < 0 or >= C3MercenaryPlayer.Color) throw new FormatException("Invalid slot team or color.");
             Slot = slot;
             Nation = nation;
             Team = team;
             Color = color;
             Bot = bot;
             NameKey = nameKey;
-            if (spawnPoint is < -1 or > 15) throw new FormatException("Invalid spawn point.");
+            if (spawnPoint is < -1 or >= C3MapGenerator.MapParameters.MaximumPlayers) throw new FormatException("Invalid spawn point.");
             SpawnPoint = spawnPoint;
             RandomNation = randomNation;
         }

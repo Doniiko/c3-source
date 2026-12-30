@@ -55,7 +55,7 @@ namespace C3World
                             throw new FormatException("Invalid map seed.");
                         break;
                     case SpawnCount:
-                        if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count > 8)
+                        if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count > MapParameters.MaximumPlayers)
                             throw new FormatException($"Invalid value for map setting '{key}'.");
                         if (count != 0) players = count;
                         break;

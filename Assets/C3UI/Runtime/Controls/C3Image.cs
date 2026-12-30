@@ -14,7 +14,7 @@ namespace C3UI.Controls
         Tile
     }
 
-    public enum C3BackgroundSize { Default, Native, Stretch, AutoWidth, AutoHeight, Contain }
+    public enum C3BackgroundSize { Default, Native, Stretch, AutoWidth, AutoHeight, Contain, Cover }
 
     [UxmlElement]
     public partial class C3Image : VisualElement
@@ -236,6 +236,10 @@ namespace C3UI.Controls
                     break;
                 case C3BackgroundSize.Contain:
                     tileWidth = Mathf.Min(destination.width, destination.height * aspect);
+                    tileHeight = tileWidth / aspect;
+                    break;
+                case C3BackgroundSize.Cover:
+                    tileWidth = Mathf.Max(destination.width, destination.height * aspect);
                     tileHeight = tileWidth / aspect;
                     break;
                 default: throw new ArgumentOutOfRangeException();

@@ -854,9 +854,12 @@ namespace C3World
             }
         }
 
+        // backup: C3SaveRequest.Backup. A continued match that has not played
+        // on yet holds its writes: a backup leaves it so, unlike a save.
         internal async Task<C3MatchExportStream> ExportAsync(string name, C3SaveKind kind, bool replay,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool backup = false)
         {
+            if (backup && Holding()) throw new IOException("The continued match has not played on yet.");
             var committed = new TaskCompletionSource<ulong?>(TaskCreationOptions.RunContinuationsAsynchronously);
             C3MatchFiles.CopyCheckpoint? checkpoint = null;
             var historicalCopies = new List<C3MatchFiles.CopyCheckpoint>();
@@ -879,7 +882,7 @@ namespace C3World
                         }
                         try
                         {
-                            stream = new C3MatchExportStream(Path, writer, tick, name, replay, Release);
+                            stream = new C3MatchExportStream(Path, writer, tick, name, replay, Release, backup);
                             foreach (long at in stream.RetainedTicks)
                                 if (at != (long)tick && writer.Database.ScalarLong(
                                         "SELECT EXISTS (SELECT 1 FROM snapshots WHERE tick=@p1 AND kind='copy')", at) != 0)
@@ -1300,6 +1303,7 @@ namespace C3World
                 }
             }
             recording.Path = to;
+            Debug.Log($"C3 recording: \"{to}\"");
             C3MatchFiles.Opened(to);
             spectatorView?.MoveTo(to);
             SyncSpectatorView(next);

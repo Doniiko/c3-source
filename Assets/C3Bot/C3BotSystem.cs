@@ -51,6 +51,7 @@ namespace C3Bot
         private C3BotWorkers? workers;
         private C3PerceptionFeed? feed;
         private C3BotDefinitions? definitions;
+        private C3MatchPlayersServer? players;
         private NativeHashMap<ulong, Unity.Mathematics.double2> lastCommands;
         private Func<C3ReplayRecorder?>? recorder;
         private IReadOnlyList<WorldParticipant> participants = Array.Empty<WorldParticipant>();
@@ -130,6 +131,7 @@ namespace C3Bot
             this.participants = participants;
             this.preview = preview;
             this.recorder = recorder;
+            this.players = players;
             countries = roster.Countries;
             if (botSeed != 0) Seed = (uint)botSeed;
             availablePackages = addons == null ? Array.Empty<C3BotAddon>()
@@ -281,6 +283,44 @@ namespace C3Bot
             Seat(slot, package, type, options);
         }
 
+        // Turns between two starts of a seat's script: a minute of the match.
+        private const ulong RestartTurns = 25;
+        private readonly Dictionary<uint, ulong> restarts = new();
+
+        // A seat whose thinks keep failing gives no orders, and its country
+        // would stand idle to the end of the match. Its script starts again
+        // with what it kept; when that did not help, with nothing, as a bot
+        // that takes over a running town.
+        private void RestartFailing()
+        {
+            C3LuaBot? bot = null;
+            foreach (C3LuaBot candidate in bots)
+                if (candidate is { Failing: true, Thinking: false } &&
+                    !(restarts.TryGetValue(candidate.Slot, out ulong last) && Turn - last < RestartTurns))
+                {
+                    bot = candidate;
+                    break;
+                }
+
+            if (bot == null) return;
+            bool again = restarts.TryGetValue(bot.Slot, out ulong before) && Turn - before < RestartTurns * 4;
+            restarts[bot.Slot] = Turn;
+            string type = bot.Package.Id + "/" + bot.Seat.Type;
+            byte[]? state = again ? null : bot.Save();
+            if (state != null) kept[bot.Slot] = new C3BotStateRow(bot.Slot, type, state);
+            else kept.Remove(bot.Slot);
+            try
+            {
+                Seat(bot.Slot, bot.Package, type, bot.Options);
+                Debug.LogWarning($"C3 bot of slot {bot.Slot} kept failing and starts again with " +
+                    (state != null ? "what it kept." : "its town as it stands."));
+            }
+            catch (Exception exception) when (exception is C3LuaException or IOException)
+            {
+                Debug.LogError($"C3 bot of slot {bot.Slot} kept failing and did not start again: {exception.Message}");
+            }
+        }
+
         // What every seat keeps now, for a save: their thinks end and what
         // they sent is admitted first.
         internal List<C3BotStateRow> SaveStates()
@@ -364,6 +404,7 @@ namespace C3Bot
             if (awaiting && (feed is not { Pending: true } || feed.Ready)) Dispatch();
             long collecting = Stopwatch.GetTimestamp();
             Collect();
+            RestartFailing();
             CollectSeconds += (Stopwatch.GetTimestamp() - collecting) / (double)Stopwatch.Frequency;
             // A stepped match thinks before its first tick.
             if (firstTurnTick < 0) (firstTurnTick, lastTick) = ((long)tick + (Stepper != null ? 0 : TurnTicks), (long)tick - 1);
@@ -482,7 +523,17 @@ namespace C3Bot
                 bot.Due = turnTick + (ulong)OrderDelayTicks;
                 briefs.TryGetValue(bot.Slot, out C3BotBrief? last);
                 long briefing = Stopwatch.GetTimestamp();
-                C3BotBrief brief = briefs[bot.Slot] = service!.Brief(bot, Turn, used, last, definitions);
+                C3BotBrief brief;
+                try
+                {
+                    brief = briefs[bot.Slot] = service!.Brief(bot, Turn, used, last, definitions);
+                }
+                catch (Exception error)
+                {
+                    // Only this seat misses its turn, not those after it.
+                    Debug.LogException(error);
+                    continue;
+                }
                 BriefSeconds += (Stopwatch.GetTimestamp() - briefing) / (double)Stopwatch.Frequency;
                 if (!bot.Begin(Turn, used, brief)) continue;
                 workers!.Enqueue(bot);
@@ -521,6 +572,29 @@ namespace C3Bot
 
                 if (bot.PendingEvents.Count > MaximumPendingEvents)
                     bot.PendingEvents.RemoveRange(0, bot.PendingEvents.Count - MaximumPendingEvents);
+            }
+        }
+
+        // A player's ping, to the seats of that player's team: a place or an
+        // object, or a resource of the panel, is an event of their next
+        // think. A drawing, an item or another fact asks nothing of them.
+        internal void Marked(C3ControlSet sender, in C3PingSend ping)
+        {
+            C3ResourceKind resource = default;
+            bool place = ping.Kind == C3PingKind.Point;
+            if (!place && !(ping.Kind == C3PingKind.Info && C3PingTopics.TryResource(ping.Item, out resource))) return;
+            foreach (WorldParticipant from in participants)
+            {
+                if (from.Team == 0 || !sender.Contains(from.SlotId)) continue;
+                foreach (C3LuaBot bot in bots)
+                    if (bot.Slot != from.SlotId.Value && participants.Any(to => to.SlotId.Value == bot.Slot && to.Team == from.Team))
+                        bot.PendingEvents.Add(new EventRow
+                        {
+                            Kind = C3BotEventKind.AllyMark, Tick = (ulong)Interlocked.Read(ref now), Slot = (byte)from.SlotId.Value,
+                            Reason = place ? (byte)1 : (byte)2, X = ping.Point.x, Z = ping.Point.y, Id = place ? ping.Subject : 0,
+                            Other = place ? (int)ping.SubjectSlot : 0, Extra = (int)resource
+                        });
+                return;
             }
         }
 
@@ -563,6 +637,7 @@ namespace C3Bot
             if (outbox != null)
             {
                 Drawn(bot, outbox);
+                foreach ((uint asker, string answer) in outbox.Answers) players?.SendBotAnswer(bot.Slot, asker, answer);
                 if (service != null) Trace.Thought(bot, outbox, service.Tick);
             }
 

@@ -44,8 +44,8 @@
 .c3-main-menu > .c3-main-menu-rejoin {
     position: absolute;
     top: var(--c3-space-screen);
-    right: var(--c3-space-screen);
-    transform-origin: right top;
+    left: var(--c3-space-screen);
+    transform-origin: left top;
 }
 .c3-main-menu > .c3-main-menu-rejoin .unity-label {
     margin: 0;
@@ -57,6 +57,13 @@
 .c3-main-menu-rejoin .unity-label.c3-main-menu-rejoin-description { font-size: 15px; }
 .c3-main-menu-rejoin .unity-label.c3-main-menu-rejoin-details { font-size: 13px; opacity: .7; }
 .c3-main-menu > .c3-main-menu-rejoin .c3-button .unity-label { -unity-text-align: middle-center; }
+/* Its caption is longer than a small button's: kept on one line. */
+.c3-main-menu > .c3-main-menu-rejoin #handover {
+    width: 200px;
+    min-width: 200px;
+    max-width: 200px;
+    padding: 6px 18px;
+}
 
 /* Over the match, which stays in view: the HUD dims the world under it. */
 .c3-in-game-menu-covered > #panel,

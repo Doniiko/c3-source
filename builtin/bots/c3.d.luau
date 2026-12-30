@@ -433,6 +433,15 @@ declare c3: {
     draw: (shape: Shape) -> (),
     -- A line of the seat's log in the match file.
     log: (...any) -> (),
+    -- A part of the think failed with this error and the script went on:
+    -- the orders it gave stand. A seat that says so turn after turn has its
+    -- script started again, as one whose think fails.
+    broken: (text: string) -> (),
+    -- Answers a player's ping (an AllyMark event) with a line of the HUD's
+    -- feed, which the player's team reads in its own languages: one of
+    -- "attack", "after_peace", "defend", "home", "busy", "no_army",
+    -- "too_strong", "unreachable", "done", "lost", "poor", "gave" and "no_gifts".
+    answer: (slot: number, answer: string) -> (),
 }
 
 -- c3.log.

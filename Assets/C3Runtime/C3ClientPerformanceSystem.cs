@@ -63,6 +63,7 @@ namespace C3Runtime
                     FormattableString.Invariant(
                         $"bot_frame={botMs:F2}ms view_lag={readout.LatestServerTick - readout.PresentedTick:F1}ticks typing={(match.Presentation?.Ui?.IsTyping == true ? 1 : 0)} sections=[{systems.LastSections()}]"));
             }
+            double gpuMilliseconds = 0;
             if (eligible && FrameTimingManager.IsFeatureEnabled())
             {
                 FrameTimingManager.CaptureFrameTimings();
@@ -71,17 +72,21 @@ namespace C3Runtime
                     gpuStamp = timing[0].frameStartTimestamp;
                     if (C3PerformanceLog.IsGpuFrameTime(timing[0].gpuFrameTime))
                     {
+                        gpuMilliseconds = timing[0].gpuFrameTime;
                         gpu.Add(timing[0].gpuFrameTime);
                         gpuRun.Add(timing[0].gpuFrameTime);
                     }
                 }
             }
+            // A hitch is no sign of a heavy picture.
+            if (eligible && eligibleBefore && !hitch) match.Presentation?.ProcessGraphics.Adapt(now, milliseconds, gpuMilliseconds);
+            else match.Presentation?.ProcessGraphics.SkipAdapting();
             if (log.ReportDue)
             {
                 var transport = World.GetExistingSystemManaged<C3NetworkTransportSystem>();
                 C3ReplicaRecovery recovery = World.GetExistingSystemManaged<C3ClientReplicationReceiveSystem>().Recovery;
                 log.Periodic(now, tick, entities, systems.Top(false, 5),
-                    $"{C3PerformanceLog.Gpu(gpu)} ping={transport.ServerPingMilliseconds}ms server_tps={C3PerformanceEnvironment.Field(transport.TickStatistics?.Replace('\n', ' ') ?? "n/a")} replica_errors={recovery.Errors} resyncs={recovery.Requests} full_resyncs={recovery.FullResyncs} sections=[{systems.Sections(false)}]");
+                    $"{C3PerformanceLog.Gpu(gpu)} ping={transport.ServerPingMilliseconds}ms{transport.ServerLinkStatistics} server_tps={C3PerformanceEnvironment.Field(transport.TickStatistics?.Replace('\n', ' ') ?? "n/a")} replica_errors={recovery.Errors} resyncs={recovery.Requests} full_resyncs={recovery.FullResyncs} sections=[{systems.Sections(false)}]");
                 systems.ResetWindow();
                 systems.ResetSections();
                 gpu.Clear();
@@ -93,6 +98,7 @@ namespace C3Runtime
         internal void Finish()
         {
             if (log == null) return;
+            match.Presentation?.ProcessGraphics.EndAdapting();
             systems!.EndTick(false);
             log.Summarize(systems.Top(true, 10), $"{C3PerformanceLog.Gpu(gpuRun)} sections=[{systems.Sections(true)}]");
             systems.Dispose();

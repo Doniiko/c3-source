@@ -168,10 +168,10 @@ namespace C3Lobby
             this.values = new MapParameters(MapParameters.SeedOf(randkey0, randkey1), 1, values).Values;
             Randkey0 = randkey0;
             Randkey1 = randkey1;
-            if (playerCount is < 0 or > C3LobbyState.MaximumPlaying) throw new ArgumentOutOfRangeException(nameof(playerCount));
+            if (playerCount is < 0 or > MapParameters.MaximumPlayers) throw new ArgumentOutOfRangeException(nameof(playerCount));
             if (!Enum.IsDefined(typeof(C3StartPositions), startPositions)) throw new ArgumentOutOfRangeException(nameof(startPositions));
             PlayerCount = playerCount;
-            if (fixedPlayerCount is < 0 or > C3LobbyState.MaximumPlaying) throw new ArgumentOutOfRangeException(nameof(fixedPlayerCount));
+            if (fixedPlayerCount is < 0 or > MapParameters.MaximumPlayers) throw new ArgumentOutOfRangeException(nameof(fixedPlayerCount));
             FixedPlayerCount = fixedPlayerCount;
             if (!Enum.IsDefined(typeof(C3MapPreview), preview)) throw new ArgumentOutOfRangeException(nameof(preview));
             if (startPositions == C3StartPositions.Manual && preview != C3MapPreview.Full)
@@ -191,6 +191,8 @@ namespace C3Lobby
         public int PlayerCount { get; }
         // An authored layout supplies its count; zero is a generated layout.
         public int FixedPlayerCount { get; }
+        // The most start points a map of these settings may have.
+        public int MostStarts => MapParameters.MostStarts(Values);
         public int SpawnCount(int occupied) => FixedPlayerCount > 0 ? FixedPlayerCount : PlayerCount > 0 ? PlayerCount : occupied;
         public C3StartPositions StartPositions { get; }
         public int AssignmentSeed { get; }
@@ -787,8 +789,8 @@ namespace C3Lobby
                 // A save's countries nobody takes are played by the AI.
                 if (Save == null && RosterBlock(teams) is var roster && roster != C3LobbyStartBlock.None) return roster;
                 if (Save == null && MapFailed) return C3LobbyStartBlock.MapFailed;
-                if (Save == null && Map.Parameters(Math.Max(1, C3SpawnAssignment.Starts(teams, Map.StartPositions))).Players <
-                    C3SpawnAssignment.Least(teams, Map.StartPositions))
+                if (Save == null && Map.Parameters(Math.Max(1, C3SpawnAssignment.Starts(teams, Map.StartPositions, Map.MostStarts))).Players <
+                    C3SpawnAssignment.Least(teams, Map.StartPositions, Map.MostStarts))
                     return C3LobbyStartBlock.TooFewPoints;
                 foreach (C3LobbyPlayer player in Players)
                     // Spectators only wait for their automatic save receipt.

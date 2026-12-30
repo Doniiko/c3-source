@@ -109,6 +109,9 @@ namespace C3Gameplay
         private NativeList<Entity> removed = new(Allocator.Persistent);
         private NativeParallelHashMap<ulong, Entity> entitiesById = new(1, Allocator.Persistent);
         private int memberCount;
+        // Just before the last synchronization: chunks whose entities have
+        // not changed since then hold nobody new. 0 reads every chunk.
+        private uint orderBefore;
 
         // Acquisition uses coarse cells, but retains the exact fine-cell membership.
         // Collision retains its slot traversal order in the native grid.
@@ -245,22 +248,7 @@ namespace C3Gameplay
             query.CompleteDependency();
             entityManager.CompleteDependencyBeforeRO<C3UnitCollisionBody>();
             int count = query.CalculateEntityCount();
-            addedEntries.Clear();
-            addedEntries.Capacity = math.max(addedEntries.Capacity, count);
-            var findNew = new FindNewSpatialMembers
-            {
-                Entities = entityManager.GetEntityTypeHandle(),
-                Identities = entityManager.GetComponentTypeHandle<WorldEntityIdentity>(true),
-                Transforms = entityManager.GetComponentTypeHandle<LocalTransform>(true),
-                Bodies = entityManager.GetComponentTypeHandle<C3UnitCollisionBody>(true),
-                Owners = entityManager.GetComponentTypeHandle<WorldEntityOwner>(true),
-                Buildings = entityManager.GetComponentTypeHandle<C3Building>(true),
-                Ships = entityManager.GetComponentTypeHandle<C3Ship>(true),
-                Members = members,
-                Added = addedEntries.AsParallelWriter()
-            };
-            if (C3SimulationDeterminism.ForceSequential(entityManager)) findNew.Run(query);
-            else findNew.ScheduleParallel(query, default).Complete();
+            FindNew(entityManager, query, count, orderBefore);
 
             bool hasRemovals = memberCount + addedEntries.Length != count;
             removed.Clear();
@@ -273,7 +261,10 @@ namespace C3Gameplay
                     Mask = query.GetEntityQueryMask(),
                     Removed = removed
                 }.Run();
+                // Chunks moved in whole may keep the order they came with.
+                if (memberCount - removed.Length + addedEntries.Length != count) FindNew(entityManager, query, count, 0);
             }
+            orderBefore = entityManager.GlobalSystemVersion - 1;
 
             // Doubling: an exact fit rehashes the whole map at every spawn.
             if (members.Capacity < count) members.Capacity = math.max(count, members.Capacity * 2);
@@ -291,6 +282,28 @@ namespace C3Gameplay
                 }.Run();
             }
             memberCount = count;
+        }
+
+        // orderVersion: chunks unchanged since it are passed over; 0 reads all.
+        private void FindNew(EntityManager entityManager, EntityQuery query, int count, uint orderVersion)
+        {
+            addedEntries.Clear();
+            addedEntries.Capacity = math.max(addedEntries.Capacity, count);
+            var findNew = new FindNewSpatialMembers
+            {
+                Entities = entityManager.GetEntityTypeHandle(),
+                Identities = entityManager.GetComponentTypeHandle<WorldEntityIdentity>(true),
+                Transforms = entityManager.GetComponentTypeHandle<LocalTransform>(true),
+                Bodies = entityManager.GetComponentTypeHandle<C3UnitCollisionBody>(true),
+                Owners = entityManager.GetComponentTypeHandle<WorldEntityOwner>(true),
+                Buildings = entityManager.GetComponentTypeHandle<C3Building>(true),
+                Ships = entityManager.GetComponentTypeHandle<C3Ship>(true),
+                Members = members,
+                OrderVersion = orderVersion,
+                Added = addedEntries.AsParallelWriter()
+            };
+            if (C3SimulationDeterminism.ForceSequential(entityManager)) findNew.Run(query);
+            else findNew.ScheduleParallel(query, default).Complete();
         }
 
         private readonly struct AddedSpatialMember : IComparable<AddedSpatialMember>
@@ -337,10 +350,12 @@ namespace C3Gameplay
             [ReadOnly] public ComponentTypeHandle<C3Ship> Ships;
             [ReadOnly] public NativeParallelHashMap<Entity, ulong> Members;
             public NativeList<AddedSpatialMember>.ParallelWriter Added;
+            public uint OrderVersion;
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex,
                 bool useEnabledMask, in v128 chunkEnabledMask)
             {
+                if (OrderVersion != 0 && !chunk.DidOrderChange(OrderVersion)) return;
                 NativeArray<Entity> entities = chunk.GetNativeArray(Entities);
                 NativeArray<WorldEntityIdentity> identities = chunk.GetNativeArray(ref Identities);
                 NativeArray<LocalTransform> transforms = chunk.GetNativeArray(ref Transforms);
@@ -490,17 +505,24 @@ namespace C3Gameplay
                 else
                     Other = (byte)(present ? Other | 1 << (bit - 64) : Other & ~(1 << (bit - 64)));
             }
+
+            public readonly bool Holds(sbyte bit) => bit >= 0 &&
+                (bit < 64 ? (Players & 1UL << bit) != 0 : (Other & 1 << (bit - 64)) != 0);
         }
 
         internal readonly struct C3UnitSpatialTarget
         {
-            public C3UnitSpatialTarget(Entity entity, int2 firstCell)
+            public C3UnitSpatialTarget(Entity entity, int2 firstCell, sbyte ownerBit)
             {
                 Entity = entity;
                 FirstCell = firstCell;
+                OwnerBit = ownerBit;
             }
 
             public Entity Entity { get; }
+            // The entity's bit in the cell's owner mask, so a search passes
+            // over its own side's units without reading them.
+            public sbyte OwnerBit { get; }
             // The minimum target cell the entity's range overlaps.
             public int2 FirstCell { get; }
 

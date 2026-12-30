@@ -142,6 +142,42 @@ namespace C3World
             results.ResultsChanged += OnResultsChanged;
             facts = session.World.GetExistingSystemManaged<C3AchievementFactSystem>();
             if (facts != null) facts.Reported += SendFact;
+            treaties = session.World.GetExistingSystemManaged<C3TreatySystem>();
+            if (treaties != null)
+            {
+                treaties.Humans = HumanSlots;
+                treaties.Updated += SendTreaties;
+            }
+        }
+
+        private C3TreatySystem? treaties;
+
+        // The countries whose players may give their word: every human's
+        // still in the match, connected or not.
+        private ulong HumanSlots()
+        {
+            ulong slots = 0;
+            for (int player = 0; player < roster.Players.Count; player++)
+                if (IsPlaying(player)) slots |= C3Treaties.Bit(roster.Players[player].Controls.Primary.Value);
+            return slots;
+        }
+
+        // Each player learns of its own team's treaties, and all of traitors.
+        private void SendTreaties()
+        {
+            for (int player = 0; player < roster.Players.Count; player++) SendTreaties(player);
+        }
+
+        private void SendTreaties(int player)
+        {
+            if (treaties == null || !session.Rules.Treaties || peers[player] is not int peer) return;
+            C3ControlSet controls = roster.Players[player].Controls;
+            transport.SendOutOfBand(peer, C3TreatyState.Packet(treaties.StateFor(controls.Mask, controls.Primary.Value)));
+        }
+
+        internal void RequestTreaty(int player, in C3TreatyCommand command)
+        {
+            if (IsPlaying(player)) treaties?.Request(roster.Players[player].Controls.Primary.Value, command);
         }
 
         private C3AchievementFactSystem? facts;
@@ -696,6 +732,25 @@ namespace C3World
         // The recording keeps every team's pings.
         internal void SendPing(int sender, in C3PingSend ping)
         {
+            SharePing(sender, ping);
+            session.World.GetExistingSystemManaged<C3Bot.C3BotSystem>()?.Marked(roster.Players[sender].Controls, ping);
+        }
+
+        // An allied bot's answer to a ping of the player that plays the
+        // slot, to that player's team as the ping went.
+        internal void SendBotAnswer(uint bot, uint asker, string answer)
+        {
+            var slot = new PlayerSlotId(asker);
+            for (int index = 0; index < roster.Players.Count; index++)
+                if (roster.Players[index].Controls.Contains(slot) && !Spectates(index))
+                {
+                    SharePing(index, C3PingSend.Info(C3PingTopics.BotAnswer(bot, answer), string.Empty, Array.Empty<uint>()));
+                    return;
+                }
+        }
+
+        private void SharePing(int sender, in C3PingSend ping)
+        {
             byte[] packet = C3PingCodec.Packet(new C3Ping(sender, ping));
             foreach (int peerId in new List<int>(playersByPeer.Keys))
             {
@@ -1082,6 +1137,11 @@ namespace C3World
             transport.Unhandle(C3Packets.MatchLoading, OnMatchLoading);
             results.ResultsChanged -= OnResultsChanged;
             if (facts != null) facts.Reported -= SendFact;
+            if (treaties != null)
+            {
+                treaties.Updated -= SendTreaties;
+                treaties.Humans = null;
+            }
         }
 
         private void OnJoin(int peerId, in C3Join message)
@@ -1146,6 +1206,7 @@ namespace C3World
             if (watchers.Count > 0) transport.SendOutOfBand(peerId, WatchersPacket(player));
             if (roster.Players[player].Controls.IsEmpty) views?.SendTracksTo(peerId);
             BroadcastRoster(except: peerId);
+            SendTreaties(player);
             Joined?.Invoke(player);
         }
 

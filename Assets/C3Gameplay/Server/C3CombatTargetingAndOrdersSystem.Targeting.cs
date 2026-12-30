@@ -159,7 +159,8 @@ namespace C3Gameplay
                             var entry = list[slot];
                             // An entry may span cells. Visit its first overlapping cell only.
                             // Anything outside the search box fails the radius test below.
-                            if (math.any(cell != math.max(minimum, entry.FirstCell))) continue;
+                            if (math.any(cell != math.max(minimum, entry.FirstCell)) ||
+                                !eligibleOwners.Holds(entry.OwnerBit)) continue;
                             Entity candidate = entry.Entity;
                             float distance = math.distancesq(position, Search.Transforms[candidate].Position.xz);
                             if (distance <= filter.MinimumRadius * filter.MinimumRadius)
@@ -228,15 +229,12 @@ namespace C3Gameplay
         private static C3UnitSpatialIndex.C3UnitSpatialTargetOwners EligibleOwners(
             in TargetSearch Search, uint owner, bool healer)
         {
-            C3UnitSpatialIndex.C3UnitSpatialTargetOwners eligibleOwners = new() { Other = 2 };
-            for (uint targetOwner = 0; targetOwner <= 64; targetOwner++)
+            Search.Diplomacy.HostileTo(owner, out ulong players, out bool neutral);
+            return new C3UnitSpatialIndex.C3UnitSpatialTargetOwners
             {
-                bool hostile = C3Diplomacy.IsHostile(in Search.Diplomacy, owner, targetOwner);
-                if (hostile == healer) continue;
-                if (targetOwner == 0) eligibleOwners.Other |= 1;
-                else eligibleOwners.Players |= 1UL << (int)(targetOwner - 1);
-            }
-            return eligibleOwners;
+                Players = healer ? ~players : players,
+                Other = (byte)(neutral != healer ? 3 : 2)
+            };
         }
 
         // An index cell holds four scan cells. Each scan cell offers the first
@@ -277,7 +275,8 @@ namespace C3Gameplay
                         int slot = count - 1 - start - offset;
                         if (slot < 0) slot += count;
                         var entry = list[slot];
-                        if (math.any(cell != math.max(minimum, entry.FirstCell))) continue;
+                        if (math.any(cell != math.max(minimum, entry.FirstCell)) ||
+                            !eligibleOwners.Holds(entry.OwnerBit)) continue;
                         Entity candidate = entry.Entity;
                         float2 candidatePosition = Search.Transforms[candidate].Position.xz;
                         int2 scanCell = math.clamp(
@@ -352,6 +351,7 @@ namespace C3Gameplay
                 Entity offer = Entity.Null;
                 for (int slot = list.Length - 1 - start; slot >= 0; slot--)
                 {
+                    if (!eligibleOwners.Holds(list[slot].OwnerBit)) continue;
                     Entity candidate = list[slot].Entity;
                     if (math.any((int2)math.floor(Search.Transforms[candidate].Position.xz / ScanCellSize) != scanCell) ||
                         !filter.Qualifies(in Search, candidate, ref definition, ref catalog)) continue;
@@ -363,6 +363,7 @@ namespace C3Gameplay
                     int stop = math.max(0, list.Length - start);
                     for (int slot = list.Length - 1; slot >= stop; slot--)
                     {
+                        if (!eligibleOwners.Holds(list[slot].OwnerBit)) continue;
                         Entity candidate = list[slot].Entity;
                         if (math.any((int2)math.floor(Search.Transforms[candidate].Position.xz / ScanCellSize) != scanCell) ||
                             !filter.Qualifies(in Search, candidate, ref definition, ref catalog)) continue;

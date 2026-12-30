@@ -1,48 +1,46 @@
-# C3 source code
+# C3, сборка E1 (изменённая версия)
 
-An unofficial reimplementation of Cossacks 3 in Unity: an authoritative
-server simulation in DOTS with a Unity presentation on top. It plays
-single-player matches and LAN matches, with saves, replays, a map editor,
-generated maps and bots scripted in Luau.
+Неофициальная переделка «Казаков 3» на Unity. Это **изменённая версия** проекта
+[C3](https://github.com/c3-unofficial-remake/c3-source-code), основа: C3 v0.7.2.
+Изменения сделаны в декабре 2026 года. Здесь лежат исходники той версии, которую
+мы раздаём: **E1.0.02 от 30.12.2026**.
 
-This repository is the published source of the game, one commit per
-release. It is provided as-is.
+**Чтобы играть, нужна своя установленная Cossacks 3 (Steam или GOG).** Картинок,
+звуков и карт оригинала здесь нет: игра читает их из вашей копии.
 
-## What you need
+## Что изменено
 
-- Your own copy of Cossacks 3. No game data ships here: the game reads its
-  art, terrain, sound and gameplay data from your install at run time.
-- The Unity editor version in `ProjectSettings/ProjectVersion.txt`.
-- A C++ toolchain for the native libraries, and the third-party
-  libraries BUILD.md lists, from nuget.org.
-- The .NET 10 SDK for the launcher, which finds a Steam or GOG install
-  and starts the game.
+- матчи до 25 стран, своя карта на 25 игроков;
+- договоры между игроками: мир с залогом и последствиями за нарушение;
+- боты: сильнее, выполняют приказы союзника;
+- передача матча другому игроку, если хост вышел;
+- «Честные команды», готовность игроков, подсказка, кому быть хостом;
+- надписи над зданиями, подсказки о запасах и атаках, свободные казармы;
+- перенос клавиш из оригинальной игры, дальняя камера, новые фоны;
+- автоматическая скорость, меньше памяти, настройка «Среднее» для слабых видеокарт;
+- шифрование связи с сервером, автообновление с цифровой подписью;
+- отчёты о сбоях; их можно выключить в `c3.default.json` (`"sendReports": false`).
 
-How to build and run it is in [BUILD.md](BUILD.md).
+Программа сервера комнат сюда не входит: она работает только у нас и не раздаётся.
 
-## What is left out
+## Как собрать
 
-The release builds carry a few parts this source does not:
+Порядок описан в [BUILD.md](BUILD.md) (на английском).
 
-- opening the original game's `.map` files (generated maps, saves and
-  replays remain);
-- the fleet and Maratha addons;
-- the tests and the internal development tooling.
+## Лицензия
 
-## Licence
+GNU GPL версии 3 или новее ([LICENSE](LICENSE)) с дополнительным разрешением для
+Unity ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)). Чужие части и их лицензии перечислены
+в [NOTICE](NOTICE). Гарантий нет.
 
-GNU General Public License version 3 or later ([LICENSE](LICENSE)), with
-an additional permission to combine the program with the Unity engine and
-Unity's packages ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)). Third-party
-components keep their own licences, listed in [NOTICE](NOTICE).
+Проект не связан с GSC Game World и не одобрен ею. Cossacks — товарный знак его
+владельца. С авторами исходного C3 эта версия тоже не связана: об ошибках в ней
+пишите сюда, а не им.
 
-## Contributing
+---
 
-Outside contributions are welcome as issues and pull requests. A
-contribution can only be merged after its author signs a contributor
-licence agreement.
-
-## Disclaimer
-
-C3 is not affiliated with, endorsed by or connected to GSC Game
-World. Cossacks is a trademark of its owner.
+**English.** This is a modified version of C3 v0.7.2, an unofficial Cossacks 3
+reimplementation, changed in December 2026. It is the source of release E1.0.02
+(2026-12-30). You need your own copy of Cossacks 3; no game data ships here.
+Licensed under GPL-3.0-or-later with the additional permission in LICENSE-EXCEPTION.
+Not affiliated with GSC Game World or with the original C3 authors.

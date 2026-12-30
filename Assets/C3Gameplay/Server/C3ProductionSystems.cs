@@ -7,6 +7,7 @@ using C3Objects;
 using C3World;
 using C3Navigation;
 using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Jobs;
@@ -463,10 +464,123 @@ namespace C3Gameplay
             public float2 Rally;
         }
 
+        // What the filter reads of a definition, by its index's value.
+        private struct ProducerFacts
+        {
+            public bool IsPort;
+            public bool Rallies;
+        }
+
+        private NativeArray<ProducerFacts> producerFacts;
+        // Each definition's producer by its index's value, and the options
+        // found so far: the ids they are filed under are long texts, and a
+        // town asks for them building by building every tick.
+        private C3ProductionProducer?[] producersByIndex = System.Array.Empty<C3ProductionProducer?>();
+        private readonly Dictionary<(C3ProductionProducer Producer, uint Product), C3ProductionOption?> optionsByIndex = new();
+        private C3NationUnitCatalog? producerFactsCatalog;
+
+        protected override void OnDestroy()
+        {
+            if (producerFacts.IsCreated) producerFacts.Dispose();
+        }
+
+        private NativeArray<ProducerFacts> Facts()
+        {
+            C3WorldCatalogs catalogs = C3WorldCatalogAccess.Get(EntityManager);
+            if (ReferenceEquals(producerFactsCatalog, catalogs.NationUnits)) return producerFacts;
+            if (producerFacts.IsCreated) producerFacts.Dispose();
+            producerFacts = new NativeArray<ProducerFacts>(catalogs.NationUnits.Count + 1, Allocator.Persistent);
+            producersByIndex = new C3ProductionProducer?[catalogs.NationUnits.Count + 1];
+            optionsByIndex.Clear();
+            for (int offset = 0; offset < catalogs.NationUnits.Count; offset++)
+            {
+                C3NationUnit unit = catalogs.NationUnits.DefinitionAt(offset);
+                if (catalogs.Production.TryGetProducer(unit.Id, out C3ProductionProducer? producer))
+                    producersByIndex[offset + 1] = producer;
+                producerFacts[offset + 1] = new ProducerFacts
+                {
+                    IsPort = producer is { IsPort: true },
+                    Rallies = unit.Definition.CanSetRally &&
+                        unit.Definition.Usage is not (C3ObjectUsage.Center or C3ObjectUsage.Port) &&
+                        unit.Definition.Combat.DecisionIntervalMilliseconds > 0
+                };
+            }
+            producerFactsCatalog = catalogs.NationUnits;
+            return producerFacts;
+        }
+
+        // The buildings whose queue, or whose rally point, this tick may
+        // change, in query order: a big town's are nearly all idle, and the
+        // lookups of each a tick were most of this system's time.
+        private NativeList<Entity> ProducersWithWork(ulong tick, bool rally)
+        {
+            NativeArray<ProducerFacts> facts = Facts();
+            producers.CompleteDependency();
+            EntityManager.CompleteDependencyBeforeRO<C3ProductionReplication>();
+            EntityManager.CompleteDependencyBeforeRO<C3ProductionRallyState>();
+            var result = new NativeList<Entity>(producers.CalculateEntityCount(), Allocator.TempJob);
+            new CollectProducersWithWork
+            {
+                Entities = GetEntityTypeHandle(),
+                Queues = GetBufferTypeHandle<C3ProductionOrder>(true),
+                Construction = GetComponentTypeHandle<C3ConstructionSite>(true),
+                Life = GetComponentTypeHandle<C3LifeState>(true),
+                Definitions = GetComponentTypeHandle<C3NationUnitIndex>(true),
+                Replication = GetComponentTypeHandle<C3ProductionReplication>(true),
+                RallyStates = GetComponentTypeHandle<C3ProductionRallyState>(true),
+                Facts = facts, Tick = tick, Rally = rally, Result = result
+            }.Run(producers);
+            return result;
+        }
+
+        [BurstCompile]
+        private struct CollectProducersWithWork : IJobChunk
+        {
+            [ReadOnly] public EntityTypeHandle Entities;
+            [ReadOnly] public BufferTypeHandle<C3ProductionOrder> Queues;
+            [ReadOnly] public ComponentTypeHandle<C3ConstructionSite> Construction;
+            [ReadOnly] public ComponentTypeHandle<C3LifeState> Life;
+            [ReadOnly] public ComponentTypeHandle<C3NationUnitIndex> Definitions;
+            [ReadOnly] public ComponentTypeHandle<C3ProductionReplication> Replication;
+            [ReadOnly] public ComponentTypeHandle<C3ProductionRallyState> RallyStates;
+            [ReadOnly] public NativeArray<ProducerFacts> Facts;
+            public ulong Tick;
+            public bool Rally;
+            public NativeList<Entity> Result;
+
+            public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex,
+                bool useEnabledMask, in v128 chunkEnabledMask)
+            {
+                NativeArray<Entity> entities = chunk.GetNativeArray(Entities);
+                BufferAccessor<C3ProductionOrder> queues = chunk.GetBufferAccessor(ref Queues);
+                NativeArray<C3ConstructionSite> construction = chunk.GetNativeArray(ref Construction);
+                NativeArray<C3LifeState> life = chunk.GetNativeArray(ref Life);
+                NativeArray<C3NationUnitIndex> definitions = chunk.GetNativeArray(ref Definitions);
+                bool replicated = chunk.Has(ref Replication);
+                NativeArray<C3ProductionReplication> replication = chunk.GetNativeArray(ref Replication);
+                bool hasRally = chunk.Has(ref RallyStates);
+                NativeArray<C3ProductionRallyState> rallies = chunk.GetNativeArray(ref RallyStates);
+                var enumerator = new ChunkEntityEnumerator(useEnabledMask, chunkEnabledMask, chunk.Count);
+                while (enumerator.NextEntityIndex(out int index))
+                {
+                    uint definition = definitions[index].Value;
+                    // One the catalog lacks goes on to the update, which names it.
+                    bool known = definition != 0 && definition < (uint)Facts.Length;
+                    bool works = Rally
+                        ? life[index].IsAlive && construction[index].Status == C3ConstructionStatus.Complete &&
+                            (!known || Facts[(int)definition].Rallies) &&
+                            (!hasRally || Tick >= rallies[index].NextUpdateTick)
+                        : !known || queues[index].Length != 0 || Facts[(int)definition].IsPort ||
+                            replicated && replication[index].Stall != C3ProductionStall.None;
+                    if (works) Result.AddNoResize(entities[index]);
+                }
+            }
+        }
+
         private void UpdateRallyPoints(C3SimulationClock clock)
         {
             C3NationUnitCatalog gameplay = C3WorldCatalogAccess.Get(EntityManager).NationUnits;
-            using NativeArray<Entity> buildings = producers.ToEntityArray(Allocator.Temp);
+            using NativeList<Entity> buildings = ProducersWithWork(clock.Tick, rally: true);
             using var due = new NativeList<DueRallyUpdate>(buildings.Length, Allocator.TempJob);
             foreach (Entity building in buildings)
             {
@@ -686,7 +800,7 @@ namespace C3Gameplay
             float deltaSeconds = 1f / math.max(1, clock.TicksPerSecond);
             int totalObjects = C3EconomyAuthority.TotalObjects(EntityManager);
             int objectLimit = SystemAPI.GetSingleton<C3WorldLimits>().ObjectLimit;
-            using NativeArray<Entity> values = producers.ToEntityArray(Allocator.Temp);
+            using NativeList<Entity> values = ProducersWithWork(clock.Tick, rally: false);
             foreach (Entity producer in values)
             {
                 DynamicBuffer<C3ProductionOrder> queue = EntityManager.GetBuffer<
@@ -701,8 +815,7 @@ namespace C3Gameplay
 
                 if (EntityManager.GetComponentData<C3ConstructionSite>(producer)
                         .Status != C3ConstructionStatus.Complete ||
-                    !catalogs.Production.TryGetProducer(C3WorldCatalogAccess.IdOf(EntityManager, producer),
-                        out C3ProductionProducer? definition))
+                    ProducerOf(EntityManager.GetComponentData<C3NationUnitIndex>(producer), catalogs) is not { } definition)
                 {
                     StopProduction(producer, clock.Tick);
                     continue;
@@ -757,7 +870,7 @@ namespace C3Gameplay
                 while (skipped < queue.Length)
                 {
                     C3NationUnitId product = catalogs.NationUnits.DefinitionAt(queue[0].Product).Id;
-                    C3ProductionOption? candidate = FindOption(definition, product);
+                    C3ProductionOption? candidate = OptionOf(definition, queue[0].Product, product);
                     if (candidate == null || C3EconomyRules.ObjectAccess(economy, catalogs, product,
                             candidate.UnitLockId, candidate.UnitLockCount) is not
                         (C3EconomyBlockReason.QuantityLimit or C3EconomyBlockReason.ArtilleryLimit)) break;
@@ -788,7 +901,7 @@ namespace C3Gameplay
 
                 C3ProductionOrder head = queue[0];
                 C3NationUnitId headProduct = catalogs.NationUnits.DefinitionAt(head.Product).Id;
-                C3ProductionOption? option = FindOption(definition, headProduct);
+                C3ProductionOption? option = OptionOf(definition, head.Product, headProduct);
                 // A continued match may have turned the product's rule off
                 // while it waited: an item not started yet is dropped before
                 // anything else can hold it, and what it cost comes back (an
@@ -798,7 +911,9 @@ namespace C3Gameplay
                     C3EconomyRules.ObjectAccess(waiting, catalogs, headProduct, option.UnitLockId,
                         option.UnitLockCount) == C3EconomyBlockReason.Disabled)
                 {
-                    if (head.Amount > 0) RefundPaid(head, head.Amount, clock.Tick);
+                    // A field order's one free entry cost nothing (Cancel).
+                    if (head.Amount > 0)
+                        RefundPaid(head, option.Kind == C3ProductionKind.Field ? head.Amount - 1 : head.Amount, clock.Tick);
                     queue.RemoveAt(0);
                     MarkProductionDirty(producer, clock.Tick);
                     continue;
@@ -1229,6 +1344,21 @@ namespace C3Gameplay
 
         private bool TryGetLedger(uint playerSlot, out Entity entity) =>
             World.GetExistingSystemManaged<C3PlayerResourceSystem>().TryGetLedger(playerSlot, out entity);
+
+        private C3ProductionProducer? ProducerOf(C3NationUnitIndex index, C3WorldCatalogs catalogs) =>
+            index.Value < (uint)producersByIndex.Length && index.Value != 0
+                ? producersByIndex[index.Value]
+                : catalogs.Production.TryGetProducer(catalogs.NationUnits.DefinitionAt(index).Id, out C3ProductionProducer? producer)
+                    ? producer
+                    : null;
+
+        private C3ProductionOption? OptionOf(C3ProductionProducer definition, C3NationUnitIndex index, C3NationUnitId product)
+        {
+            if (optionsByIndex.TryGetValue((definition, index.Value), out C3ProductionOption? option)) return option;
+            option = FindOption(definition, product);
+            optionsByIndex.Add((definition, index.Value), option);
+            return option;
+        }
 
         private static C3ProductionOption? FindOption(
             C3ProductionProducer definition, C3NationUnitId product)

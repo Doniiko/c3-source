@@ -121,6 +121,8 @@ local world = {
       mortar = 32,
       mercenary = 52,
       pikeman18 = 54,
+      grenadier = 28,
+      dragoon18 = 38,
    },
    -- A definition's facts once asked for; false when it has none.
    facts = {} :: { [string]: Fact | false },
@@ -160,6 +162,9 @@ local world = {
    -- Counts each start found or moved, so what is weighed against the
    -- starts is kept until they change.
    starts_moved = 0,
+   -- The box the town's wall stands or will stand on (economy/walls), a side
+   -- left to the map's edge endlessly far: the town is built inside it.
+   wall_room = nil :: { x0: number, x1: number, z0: number, z1: number }?,
    hidden_starts = false,
    -- Whether each seat still plays, by its slot, as the starts say this
    -- think.
@@ -681,6 +686,7 @@ end
 local PLAYING = Enums.PlayerResult.Playing :: any
 local HOSTILE = Enums.BotRelation.Hostile :: any
 local ALLY = Enums.BotRelation.Ally :: any
+local NEUTRAL = Enums.BotRelation.Neutral :: any
 local located: { [number]: boolean } = {}
 local settlements: { [number]: Point } = {}
 
@@ -699,6 +705,170 @@ local function locate_enemy(slot: number, x: number, z: number, confirmed: boole
    end
    located[slot] = confirmed
    world.starts_moved += 1
+end
+
+-- Whether a point is on the own side of the peace border: nearer to the
+-- own start than to any other, by the straight way and along the axes, as
+-- the border is drawn cell by cell from the starts, and by a margin.
+function world.own_side(point: Point, margin: number): boolean
+   local home = own_start or world.home
+   local dx, dz = math.abs(point.x - home.x), math.abs(point.z - home.z)
+   local straight, square = math.sqrt(dx * dx + dz * dz) + margin, dx + dz + margin
+   local function nearer(start: Point): boolean
+      local ex, ez = math.abs(point.x - start.x), math.abs(point.z - start.z)
+      return straight >= math.sqrt(ex * ex + ez * ez) or square >= ex + ez
+   end
+   for _, start in world.enemy_starts do
+      if nearer(start) then
+         return false
+      end
+   end
+   for _, start in world.allies do
+      if (start.x ~= home.x or start.z ~= home.z) and nearer(start) then
+         return false
+      end
+   end
+   return true
+end
+
+-- The point itself, or the last one on the way to it from home that is on
+-- the own side of the border by the margin.
+function world.within_border(point: Point, margin: number): Point
+   if world.own_side(point, margin) then
+      return point
+   end
+   local home = own_start or world.home
+   local low, high = 0, 1
+   for _ = 1, 7 do
+      local middle = (low + high) / 2
+      local at = {
+         x = home.x + (point.x - home.x) * middle,
+         z = home.z + (point.z - home.z) * middle,
+      }
+      if world.own_side(at, margin) then
+         low = middle
+      else
+         high = middle
+      end
+   end
+   return { x = home.x + (point.x - home.x) * low, z = home.z + (point.z - home.z) * low }
+end
+
+-- Whether a building may stand at a point for the wall's sake: inside its
+-- box and off its line; or, if the town has no room left there, well beyond
+-- it.
+local WALL_INSIDE = 7
+local WALL_OUTSIDE = 12
+function world.in_wall_room(point: Point, beyond: boolean?): boolean
+   local room = world.wall_room
+   if room == nil then
+      return true
+   end
+   local within = math.min(
+      point.x - room.x0,
+      room.x1 - point.x,
+      point.z - room.z0,
+      room.z1 - point.z
+   )
+   if within >= WALL_INSIDE then
+      return true
+   end
+   return beyond == true
+      and within <= -WALL_OUTSIDE
+      and (not world.economy.peace or world.own_side(point, WALL_INSIDE))
+end
+
+-- The middle of the own ground, where the border comes this near the town:
+-- the point furthest from every border and the map's edges, and no further
+-- from home than it need be. An army that waits out the peace by such a
+-- border fights the neighbours' armies that wait there too.
+local CLOSE_BORDER = 70
+local HEART_REACH = 56
+local HEART_STEP = 4
+local HEART_HOME = 0.35
+local heart: Point?
+local heart_of = -1
+local heart_home: Point?
+
+-- That point where a border is close; nil otherwise.
+function world.centre(): Point?
+   local home = own_start or world.home
+   if heart_of == world.starts_moved and heart_home == own_start then
+      return heart
+   end
+   heart, heart_of, heart_home = nil, world.starts_moved, own_start
+   local others: { Point } = {}
+   for _, list in { world.enemy_starts, world.allies } do
+      for _, start in list :: { Point } do
+         if start.x ~= home.x or start.z ~= home.z then
+            others[#others + 1] = { x = start.x, z = start.z }
+         end
+      end
+   end
+   local nearest = math.huge
+   for _, start in others do
+      nearest = math.min(nearest, world.distance(home, start) / 2)
+   end
+   if nearest >= CLOSE_BORDER then
+      return nil
+   end
+   local map = c3.map
+   local left, low = map.origin.x, map.origin.z
+   local right, high = left + map.columns * map.cell_size, low + map.rows * map.cell_size
+   local land = world.landmass(home)
+   local most = -math.huge
+   for dx = -HEART_REACH, HEART_REACH, HEART_STEP do
+      for dz = -HEART_REACH, HEART_REACH, HEART_STEP do
+         local x, z = home.x + dx, home.z + dz
+         local clear = math.min(x - left, right - x, z - low, high - z)
+         local off = math.sqrt(dx * dx + dz * dz) * HEART_HOME
+         if clear - off <= most then
+            continue
+         end
+         for _, start in others do
+            local ex, ez = x - start.x, z - start.z
+            local gap = (ex * ex + ez * ez - dx * dx - dz * dz)
+               / (2 * math.max(1, world.distance(home, start)))
+            clear = math.min(clear, gap)
+            if clear - off <= most then
+               break
+            end
+         end
+         if clear - off <= most then
+            continue
+         end
+         local at = { x = x, z = z }
+         if world.landmass(at) == land and world.own_side(at, 0) then
+            most, heart = clear - off, at
+         end
+      end
+   end
+   if heart then
+      c3.report("peace-heart", {
+         x = math.round(heart.x),
+         z = math.round(heart.z),
+         home_x = math.round(home.x),
+         home_z = math.round(home.z),
+         border = math.round(nearest),
+      })
+   end
+   return heart
+end
+
+-- Whether enemies at a point are any threat to the town by where they stand.
+-- Where a border is close the neighbours' own towns lie within every reach
+-- the town looks for threats in: only what comes over the border, or this
+-- near it once the peace is over, is coming at the town. An army that took a
+-- neighbour's army at its home for an attack stood on guard all match.
+local BORDER_WATCH = 12
+function world.at_door(point: Point): boolean
+   return world.centre() == nil
+      or world.own_side(point, if world.economy.peace then 0 else -BORDER_WATCH)
+end
+
+-- The same while peace holds.
+function world.heart(): Point?
+   return if world.economy.peace then world.centre() else nil
 end
 
 local function entity(definition: string, id: number, x: number, z: number): Entity
@@ -984,8 +1154,13 @@ function world.observe(events: EventRows): { [string]: any }
       if slot == 0 then
          continue
       end
-      world.playing[slot] = (starts:result(index) :: any) == PLAYING
       local relation = starts:relation(index) :: any
+      -- A side under a truce is out of the war as a beaten one is, until
+      -- the truce ends.
+      world.playing[slot] = (starts:result(index) :: any) == PLAYING and relation ~= NEUTRAL
+      if relation == NEUTRAL then
+         continue
+      end
       if world.playing[slot] and relation == ALLY then
          local at = starts:position(index)
          world.allies[slot] = { x = at.x, z = at.z }

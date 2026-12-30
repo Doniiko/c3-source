@@ -25,7 +25,8 @@ namespace C3World
             int? pausedBy = null,
             C3PauseHolds pauseHolds = C3PauseHolds.None,
             C3PauseRule pauseRule = C3PauseRule.Competitive,
-            uint resumesIn = 0)
+            uint resumesIn = 0,
+            float? chosenSpeed = null)
         {
             Protocol = protocol;
             Build = build ?? string.Empty;
@@ -33,6 +34,7 @@ namespace C3World
             TicksPerSecond = ticksPerSecond;
             Paused = paused;
             Speed = speed;
+            ChosenSpeed = chosenSpeed ?? speed;
             SpeedAdjustable = speedAdjustable;
             WaitingForPlayers = waitingForPlayers;
             PausedBy = pausedBy;
@@ -49,6 +51,8 @@ namespace C3World
         public ushort TicksPerSecond { get; }
         public bool Paused { get; }
         public float Speed { get; }
+        // As in SpeedChanged.
+        public float ChosenSpeed { get; }
 
         // The host may change the speed: the Host can change speed rule is
         // on, or the match has one human.
@@ -201,12 +205,17 @@ namespace C3World
     // Server to clients: the match speed changed.
     public readonly struct C3SpeedChanged
     {
-        public C3SpeedChanged(float speed)
+        public C3SpeedChanged(float speed, float chosen)
         {
             Speed = speed;
+            Chosen = chosen;
         }
 
         public float Speed { get; }
+
+        // The speed the match is set to, above Speed while the server plays
+        // a lower one by itself (C3AutoSpeed).
+        public float Chosen { get; }
     }
 
     public enum C3SetSpeedRejectReason : byte
@@ -621,6 +630,7 @@ namespace C3World
             writer.WriteByte((byte)message.PauseHolds);
             writer.WriteByte((byte)message.PauseRule);
             writer.WriteVarUInt32(message.ResumesIn);
+            C3SpeedChangedCodec.WriteChosen(message.Speed, message.ChosenSpeed, ref writer);
         }
 
         // The protocol goes first: a client reads it from any build's hello.
@@ -650,9 +660,10 @@ namespace C3World
             C3PauseRule pauseRule = reader.ReadEnum<C3PauseRule>("pause rule");
 
             uint resumesIn = C3SetPausedCodec.ReadResumesIn(ref reader, paused);
+            float chosen = C3SpeedChangedCodec.ReadChosen(speed, ref reader);
             reader.EnsureComplete();
             return new C3ServerHello(protocol, build, matchId, (ushort)ticksPerSecond, paused, speed,
-                speedAdjustable, waitingForPlayers, pausedBy, holds, pauseRule, resumesIn);
+                speedAdjustable, waitingForPlayers, pausedBy, holds, pauseRule, resumesIn, chosen);
         }
     }
 
@@ -684,11 +695,28 @@ namespace C3World
         public static byte[] Packet(in C3SpeedChanged message) =>
             C3NetworkProtocol.Packet(C3NetworkPacketKind.MatchSpeedChanged, message, Marshal, 8);
 
-        public static void Marshal(in C3SpeedChanged message, ref C3WireWriter writer) =>
+        public static void Marshal(in C3SpeedChanged message, ref C3WireWriter writer)
+        {
             writer.WriteFloat(message.Speed);
+            WriteChosen(message.Speed, message.Chosen, ref writer);
+        }
 
-        public static C3SpeedChanged Unmarshal(ref C3WireReader reader) =>
-            new(reader.ReadComplete(ReadSpeed));
+        public static C3SpeedChanged Unmarshal(ref C3WireReader reader)
+        {
+            float speed = ReadSpeed(ref reader);
+            float chosen = ReadChosen(speed, ref reader);
+            reader.EnsureComplete();
+            return new C3SpeedChanged(speed, chosen);
+        }
+
+        // The chosen speed ends its message, and only when another is played.
+        internal static void WriteChosen(float speed, float chosen, ref C3WireWriter writer)
+        {
+            if (chosen != speed) writer.WriteFloat(chosen);
+        }
+
+        internal static float ReadChosen(float speed, ref C3WireReader reader) =>
+            reader.RemainingBytes == 0 ? speed : ReadSpeed(ref reader);
 
         // A speed the server applied is always in range.
         internal static float ReadSpeed(ref C3WireReader reader)

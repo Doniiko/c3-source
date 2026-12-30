@@ -55,6 +55,13 @@ namespace C3World
         // real time.
         public C3FixedRateManager? Stepper { get; set; }
 
+        // A server's ticks. A machine too slow for the match falls behind;
+        // it repays at most this much match time, and the rest is dropped:
+        // unbounded, half an hour of falling behind came back as minutes of
+        // play at several times the speed.
+        internal C3FixedRateManager? Ticks { get; set; }
+        private const double MaximumDebtSeconds = 0.5;
+
         // UpdateWorldTimeSystem's first frame takes its delta back before
         // adding it: the world's time stands still while its delta reads the
         // frame's, and scaling that delta would move a fresh or restored
@@ -87,6 +94,12 @@ namespace C3World
                 // delta rounds differently every run.
                 delta = stepper.Owed == 0 ? 0f : stepper.Timestep;
                 elapsed = elapsedTime.ValueRO.ElapsedTime + delta;
+            }
+            else if (Ticks is { Owed: null } ticks && !first)
+            {
+                double before = elapsedTime.ValueRO.ElapsedTime;
+                double latest = math.max(before, ticks.LastTickTime + MaximumDebtSeconds);
+                if (elapsed > latest) (elapsed, delta) = (latest, (float)(latest - before));
             }
 
             World.SetTime(new TimeData(elapsed, delta));

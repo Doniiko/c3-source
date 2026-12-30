@@ -81,7 +81,7 @@ namespace C3Runtime
             {
                 if (output == -1)
                 {
-                    Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "{0}", Write());
+                    C3PlainLog.Write("{0}", Write());
                     return;
                 }
                 byte[] bytes = Encoding.UTF8.GetBytes(Write() + "\n");

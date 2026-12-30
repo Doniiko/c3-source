@@ -44,6 +44,7 @@ namespace C3UI.Controls.UnitControl
         private readonly C3UnitStat[] protectionStats = new C3UnitStat[6];
         private readonly List<C3UnitStat> marketResources;
         private bool showMarket;
+        private bool marketPlaced;
         private int columns = -1;
         private int reloadPixels = -1;
         private float reload;
@@ -96,6 +97,8 @@ namespace C3UI.Controls.UnitControl
         {
             set
             {
+                if (marketPlaced && value == showMarket) return;
+                marketPlaced = true;
                 this.Q("market-headers").style.display = value ? DisplayStyle.Flex : DisplayStyle.None;
                 this.Q("market-resources").style.display = value ? DisplayStyle.Flex : DisplayStyle.None;
                 this.Q("primary-stats").style.display = value ? DisplayStyle.None : DisplayStyle.Flex;

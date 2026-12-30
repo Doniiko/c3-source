@@ -78,6 +78,23 @@ for terrain, id in ipairs(shapes) do
    })
 end
 
+-- A map of this remake's own: open land with twenty-five start points in
+-- five rows of five, as far apart on Huge as eight are on Normal, so it is
+-- never smaller. Random never draws it. C3MapGenerator.MapParameters names it.
+local MOST_STARTS, HUGE = 25, 640
+local TWENTY_FIVE = { rows = 5 }
+gen.value("shape", {
+   id = "classic/twenty-five",
+   label = "@ui.map.shape_twenty_five",
+   value = 10,
+   no_random = true,
+   data = { landmass = TWENTY_FIVE, ["mask-starts"] = TWENTY_FIVE },
+   limits = {
+      { field = "start-points", maximum = MOST_STARTS },
+      { field = "size", minimum = HUGE },
+   },
+})
+
 -- The original's Random relief is one of the five, never Perfect plain.
 gen.field {
    id = "relief",
@@ -124,11 +141,13 @@ gen.field { id = "size", label = "@map.size", kind = Setting.Choice, default = "
 -- eight do, and Large keeps them as far apart as eight on Normal. A
 -- generator's own sizes below Large take the same limit.
 local crowded = { { field = "start-points", maximum = ORIGINAL_STARTS } }
+-- More than the mods' sixteen need Huge.
+local roomy = { { field = "start-points", maximum = 16 } }
 -- Smallest first; the original lists Tiny last.
 values("size", {
    { id = "tiny", label = "@map.size.tiny", value = 256, limits = crowded },
    { id = "normal", label = "@map.size.normal", value = 320, limits = crowded },
-   { id = "large", label = "@map.size.large", value = 480 },
+   { id = "large", label = "@map.size.large", value = 480, limits = roomy },
    { id = "huge", label = "@map.size.huge", value = 640 },
 })
 
@@ -142,7 +161,8 @@ gen.register {
    fields = { "season", "shape", "relief", "mines", "size" },
    steps = steps.order,
    layout = steps.layout,
-   limits = { { field = "start-points", maximum = ORIGINAL_STARTS } },
+   -- The original's shapes keep their own eight.
+   limits = { { field = "start-points", maximum = MOST_STARTS } },
    -- The Workshop mod whose maps seat sixteen, which its adapter brings.
    -- Others that play on sixteen start points, as the AoP balance mod does,
    -- name its masks rather than bring their own, and need it too.

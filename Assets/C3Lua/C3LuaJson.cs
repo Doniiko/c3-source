@@ -57,7 +57,11 @@ namespace C3Lua
                         C3Luau.SetTop(stack, -2);
                     }
 
-                    return JObject.FromObject(fields);
+                    // Added as they are: JObject.FromObject copies every value
+                    // through a serializer, and again at each level above.
+                    JObject table = new();
+                    foreach ((string key, JToken value) in fields) table.Add(key, value);
+                    return table;
                 default:
                     throw new C3LuaException("Only strings, numbers, booleans and tables of them are kept.");
             }

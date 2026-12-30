@@ -194,10 +194,12 @@ namespace C3Presentation
         internal float2? ValidGround => isValid && target is { Kind: C3ConstructionTargetKind.Ground } ground
             ? ground.GroundPosition : null;
 
+        // mousePosition: where the left button acted this frame, else the cursor.
         public bool Process(
             Mouse mouse,
             Camera camera,
             UnitControlView unitControl,
+            Vector2 mousePosition,
             bool keepPlacing = false)
         {
             if (mouse.rightButton.wasPressedThisFrame)
@@ -216,7 +218,6 @@ namespace C3Presentation
                 return true;
             }
             bool shift = Keyboard.current?.shiftKey.isPressed == true;
-            Vector2 mousePosition = mouse.position.ReadValue();
             bool projectedCursor = projection.TryProjectOnMap(camera, mousePosition, out Vector3 projected);
             if (gesture is Gesture.Path or Gesture.Line)
             {

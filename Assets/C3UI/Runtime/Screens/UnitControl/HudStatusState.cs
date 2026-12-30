@@ -9,7 +9,8 @@ namespace C3UI.Screens.UnitControl
             int woodGatherers, int foodGatherers, int stoneGatherers,
             int goldGatherers, int ironGatherers, int coalGatherers, int gameSeconds,
             int? pingMilliseconds = null, string? tickStatistics = null,
-            int goldConsumers = 0, int ironConsumers = 0, int coalConsumers = 0)
+            int goldConsumers = 0, int ironConsumers = 0, int coalConsumers = 0,
+            int idleProducers = 0, string? idleProducerIcon = null)
         {
             Population = population;
             Housing = housing;
@@ -27,12 +28,19 @@ namespace C3UI.Screens.UnitControl
             GoldConsumers = goldConsumers;
             IronConsumers = ironConsumers;
             CoalConsumers = coalConsumers;
+            IdleProducers = idleProducers;
+            this.idleProducerIcon = idleProducerIcon;
         }
 
         public int Population { get; }
         public int Housing { get; }
         public int IdlePeasants { get; }
         public int IdleMines { get; }
+        // The buildings that train an army and train nothing now, and the
+        // icon of the next one; empty while the player has no such building.
+        public int IdleProducers { get; }
+        private readonly string? idleProducerIcon;
+        public string IdleProducerIcon => idleProducerIcon ?? string.Empty;
         public int WoodGatherers { get; }
         public int FoodGatherers { get; }
         public int StoneGatherers { get; }

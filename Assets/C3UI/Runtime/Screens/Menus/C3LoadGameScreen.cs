@@ -1584,7 +1584,7 @@ namespace C3UI.Screens.Menu
                 string version = C3AddonPrompt.Legacy(need) ? string.Empty : need.Version;
                 string marker = missing ? text.Key("ui.addons.needed.missing", "missing") : string.Empty;
                 string value = version.Length > 0 && marker.Length > 0 ? version + " · " + marker : version + marker;
-                GridCell addon = Cell(C3AddonPrompt.NameOf(process.Install, need), value, missing ? "c3-load-game-bad" : null);
+                GridCell addon = Cell(C3AddonPrompt.NameOf(process.Install, need, text), value, missing ? "c3-load-game-bad" : null);
                 Fill(addon.Key);
                 addon.Value.style.flexGrow = 0;
                 addon.Value.style.flexShrink = 0;

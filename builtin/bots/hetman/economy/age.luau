@@ -10,6 +10,11 @@ local Access = Enums.EconomyBlockReason
 
 local age = {}
 local WORKFORCE = 80
+-- The next century waits for an army of this many, and no longer than so
+-- many minutes: saved for from the end of a truce on, it stopped the
+-- barracks for four minutes just when the war began.
+local ARMY = 450
+local ARMY_MINUTES = 9
 local scanned = false
 local advance: string?
 
@@ -46,7 +51,14 @@ function age.wanted(): boolean
       else 0
    return advance ~= nil
       and not opening.apart
-      and world.minutes >= levels.age_minute + delay
+      and world.minutes
+         >= (if opening.muster
+            then math.max(levels.age_minute, opening.peace_minutes)
+            else levels.age_minute + delay)
+      and (
+         #world.soldiers >= ARMY
+         or world.minutes >= math.max(levels.age_minute, opening.peace_minutes) + ARMY_MINUTES
+      )
       and world.built(world.ROLE.center) >= 2
       and #world.peasants + world.miners >= WORKFORCE
 end

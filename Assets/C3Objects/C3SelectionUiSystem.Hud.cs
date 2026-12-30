@@ -39,6 +39,8 @@ namespace C3Objects
         private (int Workers, int Mines) lastInspectionIdle;
         private HudStatusState lastHudStatus;
         private PlayerSlotId countedInspectionOwner;
+        private C3NationUnitId producerShown;
+        private string producerIcon = string.Empty;
 
         private PlayerSlotId InspectionOwner => representative != Entity.Null && EntityManager.Exists(representative) &&
             EntityManager.HasComponent<WorldEntityOwner>(representative) && CanInspectCommands(representative)
@@ -223,10 +225,19 @@ namespace C3Objects
             System.Span<long> upkeep = stackalloc long[6];
             upkeep.Clear();
             if (economy != null) C3EconomyRules.UpkeepRates(economy, C3WorldCatalogAccess.Get(EntityManager), upkeep);
+            (int idleProducers, C3NationUnitId nextProducer) =
+                World.GetExistingSystemManaged<C3SelectionSystem>()?.IdleProducers() ?? default;
+            if (!nextProducer.Equals(producerShown))
+            {
+                producerShown = nextProducer;
+                producerIcon = nextProducer.Equals(default) ? string.Empty
+                    : IconCatalog.ResolveObjectIcon(nextProducer.ObjectSid.ToString(), isBuilding: true);
+            }
             lastHudStatus = new HudStatusState(population, housing, counts.Idle, counts.IdleMines,
                 counts.Wood, counts.Food, counts.Stone, counts.Gold, counts.Iron, counts.Coal, seconds, ping,
                 transport?.TickStatistics, Consumers(upkeep[(int)C3ResourceKind.Gold]),
-                Consumers(upkeep[(int)C3ResourceKind.Iron]), Consumers(upkeep[(int)C3ResourceKind.Coal]));
+                Consumers(upkeep[(int)C3ResourceKind.Iron]), Consumers(upkeep[(int)C3ResourceKind.Coal]),
+                idleProducers, producerIcon);
             return lastHudStatus;
         }
 

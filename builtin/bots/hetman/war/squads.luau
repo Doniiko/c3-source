@@ -57,6 +57,10 @@ local next_refill = 0
 
 local function muster_point(): Point
    local home = world.home
+   local heart = world.heart()
+   if heart then
+      return world.ground(heart)
+   end
    local nearest: Point?, least = nil, math.huge
    for _, start in world.enemy_starts do
       local far = world.distance(home, start)

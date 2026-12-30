@@ -306,6 +306,8 @@ local api = {
    report = host.report,
    draw = host.draw,
    log = log,
+   broken = host.broken,
+   answer = host.answer,
 }
 
 -- Set here, before the server freezes the globals.

@@ -23,6 +23,8 @@ namespace C3World
     // the original dissolves it when it is ordered aboard.
     public enum C3SquadsInShipsRule : byte { Off, On }
     public enum C3PatrolRule : byte { Off, On }
+    // Truces between human players, with a stake (C3TreatySystem).
+    public enum C3TreatiesRule : byte { Off, On }
     // The privacy rules: hide opponent names, hide opponent scores while the
     // match is undecided, and let spectators see both anyway.
     public enum C3PrivacyRule : byte { Off, On }
@@ -60,6 +62,11 @@ namespace C3World
     // Adjustable speed: whether the host of a match of several humans
     // changes its speed mid-game; a single human always may.
     public enum C3AdjustableSpeedRule : byte { Off, On }
+    // Automatic speed: a server that cannot keep the chosen speed lowers it
+    // for everybody and raises it back later (C3AutoSpeed), never below the
+    // lowest speed the match allows.
+    public enum C3AutoSpeedRule : byte { Off, On }
+    public enum C3AutoSpeedFloorRule : byte { Speed070, Speed100, Speed120 }
     // Pause at game start: the match starts paused once the start hold
     // ends, and a player resumes it.
     public enum C3StartPausedRule : byte { Off, On }
@@ -143,7 +150,10 @@ namespace C3World
             bool helpers = true,
             C3SpectatorsRule spectators = C3SpectatorsRule.AskHost,
             C3SpectatorDelayRule spectatorDelay = C3SpectatorDelayRule.Minutes2,
-            bool patrol = false)
+            bool patrol = false,
+            bool treaties = false,
+            bool autoSpeed = true,
+            C3AutoSpeedFloorRule autoSpeedFloor = C3AutoSpeedFloorRule.Speed100)
         {
             this.content = content;
             WorldObjectLimit = null;
@@ -173,6 +183,9 @@ namespace C3World
             values.UnreachableConstruction = forbidUnreachableConstruction ? C3UnreachableConstructionRule.Forbidden : C3UnreachableConstructionRule.Allowed;
             values.SquadsInShips = squadsInShips ? C3SquadsInShipsRule.On : C3SquadsInShipsRule.Off;
             values.Patrol = patrol ? C3PatrolRule.On : C3PatrolRule.Off;
+            values.Treaties = treaties ? C3TreatiesRule.On : C3TreatiesRule.Off;
+            values.AutoSpeed = autoSpeed ? C3AutoSpeedRule.On : C3AutoSpeedRule.Off;
+            values.AutoSpeedFloor = Defined(autoSpeedFloor, nameof(autoSpeedFloor));
             values.HideNames = hideNames ? C3PrivacyRule.On : C3PrivacyRule.Off;
             values.HideScores = hideScores ? C3PrivacyRule.On : C3PrivacyRule.Off;
             values.SpectatorView = spectatorView ? C3PrivacyRule.On : C3PrivacyRule.Off;
@@ -242,6 +255,9 @@ namespace C3World
             internal C3WeatherStrengthRule WeatherStrength;
             // The match's common addons: their ids, separated by commas.
             internal Unity.Collections.FixedString512Bytes Addons;
+            internal C3TreatiesRule Treaties;
+            internal C3AutoSpeedRule AutoSpeed;
+            internal C3AutoSpeedFloorRule AutoSpeedFloor;
         }
 
         // The key a common addon has in the rules' map, before its id; its
@@ -332,6 +348,8 @@ namespace C3World
         public bool SquadsInShips => SquadsInShipsRule == C3SquadsInShipsRule.On;
         public C3PatrolRule PatrolRule => values.Patrol;
         public bool Patrol => PatrolRule == C3PatrolRule.On;
+        public C3TreatiesRule TreatiesRule => values.Treaties;
+        public bool Treaties => TreatiesRule == C3TreatiesRule.On;
         public C3PrivacyRule HideNamesRule => values.HideNames;
         public C3PrivacyRule HideScoresRule => values.HideScores;
         public C3PrivacyRule SpectatorViewRule => values.SpectatorView;
@@ -360,6 +378,15 @@ namespace C3World
         public C3PauseRule Pauses => values.Pauses;
         public C3AdjustableSpeedRule AdjustableSpeedRule => values.AdjustableSpeed;
         public bool AdjustableSpeed => AdjustableSpeedRule == C3AdjustableSpeedRule.On;
+        public C3AutoSpeedRule AutoSpeedRule => values.AutoSpeed;
+        public bool AutoSpeed => AutoSpeedRule == C3AutoSpeedRule.On;
+        public C3AutoSpeedFloorRule AutoSpeedFloorRule => values.AutoSpeedFloor;
+        public float AutoSpeedFloor => AutoSpeedFloorRule switch
+        {
+            C3AutoSpeedFloorRule.Speed070 => 0.7f,
+            C3AutoSpeedFloorRule.Speed120 => 1.2f,
+            _ => 1f
+        };
         public C3StartPausedRule StartPausedRule => values.StartPaused;
         public bool StartPaused => StartPausedRule == C3StartPausedRule.On;
         public C3VictoryRule Victory => values.Victory;
@@ -372,6 +399,13 @@ namespace C3World
         public C3DayCycleRule DayCycle => values.DayCycle;
         public C3WeatherRule Weather => values.Weather;
         public C3WeatherStrengthRule WeatherStrength => values.WeatherStrength;
+
+        public C3MatchRules WithDownloads(C3DownloadRule downloads)
+        {
+            Values next = values;
+            next.Downloads = Defined(downloads, nameof(downloads));
+            return new C3MatchRules(next, Content, WorldObjectLimit);
+        }
 
         public C3MatchRules WithSpectators(C3SpectatorsRule spectators)
         {
@@ -469,6 +503,10 @@ namespace C3World
                 (ref Values rules, object value) => rules.Patrol = (C3PatrolRule)value,
                 (C3PatrolRule.Off, "off"),
                 (C3PatrolRule.On, "on")),
+            new("treaties", true, C3TreatiesRule.Off, rules => rules.TreatiesRule,
+                (ref Values rules, object value) => rules.Treaties = (C3TreatiesRule)value,
+                (C3TreatiesRule.Off, "off"),
+                (C3TreatiesRule.On, "on")),
             new("resource-transfers", true, C3ResourceTransferRule.Allies, rules => rules.ResourceTransfers,
                 (ref Values rules, object value) => rules.ResourceTransfers = (C3ResourceTransferRule)value,
                 (C3ResourceTransferRule.Allies, "allies"),
@@ -496,6 +534,15 @@ namespace C3World
                 (ref Values rules, object value) => rules.AdjustableSpeed = (C3AdjustableSpeedRule)value,
                 (C3AdjustableSpeedRule.Off, "off"),
                 (C3AdjustableSpeedRule.On, "on")),
+            new("auto-speed", true, C3AutoSpeedRule.On, rules => rules.AutoSpeedRule,
+                (ref Values rules, object value) => rules.AutoSpeed = (C3AutoSpeedRule)value,
+                (C3AutoSpeedRule.Off, "off"),
+                (C3AutoSpeedRule.On, "on")),
+            new("auto-speed-floor", true, C3AutoSpeedFloorRule.Speed100, rules => rules.AutoSpeedFloorRule,
+                (ref Values rules, object value) => rules.AutoSpeedFloor = (C3AutoSpeedFloorRule)value,
+                (C3AutoSpeedFloorRule.Speed070, "0.7"),
+                (C3AutoSpeedFloorRule.Speed100, "1"),
+                (C3AutoSpeedFloorRule.Speed120, "1.2")),
             new("start-paused", true, C3StartPausedRule.Off, rules => rules.StartPausedRule,
                 (ref Values rules, object value) => rules.StartPaused = (C3StartPausedRule)value,
                 (C3StartPausedRule.Off, "off"),
@@ -916,15 +963,12 @@ namespace C3World
         // host back in its seat, which may whenever it may save. teamOut:
         // the player watches the whole match live, its team out or a
         // spectator, so a recording up to now shows it nothing new on the
-        // map. Anytime is the host's choice for friendly games.
-        public static C3DownloadDenial? Denial(C3DownloadRule rule, bool host, bool decided, bool teamOut) => rule switch
-        {
-            C3DownloadRule.Nobody => C3DownloadDenial.Nobody,
-            _ when host || rule == C3DownloadRule.Anytime || decided && rule != C3DownloadRule.Host => null,
-            C3DownloadRule.Host => C3DownloadDenial.NotHost,
-            C3DownloadRule.AfterMatch => C3DownloadDenial.AfterMatch,
-            _ => teamOut ? null : C3DownloadDenial.TeamOut
-        };
+        // map.
+        // This build plays friendly games: every player always may, so two
+        // of them can keep the match when its host's computer goes
+        // (C3MatchBackups). Rooms offer no choice, and what an older match
+        // or preset holds no longer counts.
+        public static C3DownloadDenial? Denial(C3DownloadRule rule, bool host, bool decided, bool teamOut) => null;
     }
 
     // A start-option resource bonus added on top of the preset for one player.

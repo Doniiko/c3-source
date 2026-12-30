@@ -18,11 +18,14 @@ namespace C3UI.Controls.Hud
         public C3ResourcePanel()
         {
             AddToClassList("c3-resource-panel");
+            // The bar's art takes the pointer; the box reaches below it.
+            pickingMode = PickingMode.Ignore;
             C3Tooltip.Prefer(this, C3TooltipPlacement.Below);
             var bg = new C3Image
             {
                 Source = "hud-material://resourcepanel.background",
-                BackgroundSize = C3BackgroundSize.Native
+                BackgroundSize = C3BackgroundSize.Native,
+                pickingMode = PickingMode.Position
             };
             bg.AddToClassList("c3-resource-background");
             Add(bg);
@@ -63,6 +66,15 @@ namespace C3UI.Controls.Hud
                 resourceTooltip.RemoveFromHierarchy();
             });
         }
+        private readonly System.Collections.Generic.HashSet<string> low = new();
+
+        // A stock about to run out shows red from its next value on.
+        public void SetLow(string resource, bool runsOut)
+        {
+            if (runsOut) low.Add(resource);
+            else low.Remove(resource);
+        }
+
         // As in the original: the gatherers, less the upkeep in gatherers'
         // worth when there is one, red while the upkeep is larger.
         public void SetValue(string resource, string value, int gatherers, int consumers = 0)
@@ -72,6 +84,7 @@ namespace C3UI.Controls.Hud
 
             string color = gatherers >= consumers ? C3TextColors.Dim : C3TextColors.Negative;
             string upkeep = consumers > 0 ? "-" + consumers : "";
+            if (low.Contains(resource)) value = $"<color={C3TextColors.Negative}>{value}</color>";
             label.text = $"{value} <color={color}>({gatherers}{upkeep})</color>";
         }
     }

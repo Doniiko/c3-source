@@ -27,6 +27,8 @@ namespace C3Runtime
         private readonly string report;
         private C3SystemTimings? systems;
         private bool ticking;
+        private readonly C3LongTicks longTicks = new();
+        private long lastTickEnd;
         private readonly World world;
         private readonly EntityQuery matchTime;
         private C3PerformanceLog? performance;
@@ -69,12 +71,14 @@ namespace C3Runtime
                 milliseconds.Add(tick.Elapsed.TotalMilliseconds);
                 run.Add(tick.Elapsed.TotalMilliseconds);
                 RecordPerformance(tick.Elapsed.TotalMilliseconds);
+                lastTickEnd = Stopwatch.GetTimestamp();
                 ticking = false;
             }
             bool update = inner.ShouldGroupUpdate(group);
             if (update)
             {
                 systems ??= new C3SystemTimings(group);
+                NoteGap();
                 systems?.BeginTick();
                 ticking = true;
                 tick.Restart();
@@ -84,7 +88,11 @@ namespace C3Runtime
 
         internal void Update()
         {
-            if (!matchTime.IsEmpty && matchTime.GetSingleton<C3MatchTime>().IsPaused != 0) performance?.Suspend();
+            if (!matchTime.IsEmpty && matchTime.GetSingleton<C3MatchTime>().IsPaused != 0)
+            {
+                performance?.Suspend();
+                lastTickEnd = 0;
+            }
             if (window.ElapsedMilliseconds >= 1000) Log();
         }
 
@@ -105,7 +113,10 @@ namespace C3Runtime
             if (hitch)
                 performance.Hitch(milliseconds, now, number, entities, systems!.LastTop(),
                     FormattableString.Invariant($"bot_frame={(world.GetExistingSystemManaged<C3BotSystem>()?.LastFrameSeconds ?? 0) * 1000:F2}ms"));
+            if (performance.SampleAccepted && milliseconds >= longTicks.Over(Budget()))
+                longTicks.Add(number, milliseconds, systems, performance.SampleCollections == 0 ? "" : "garbage collected; ");
             if (!performance.ReportDue) return;
+            longTicks.Write(performance.WindowCount);
             performance.Periodic(now, number, entities, systems!.Top(false, 5));
             systems.ResetWindow();
             if (world.GetExistingSystemManaged<C3BotSystem>() is { } bots)
@@ -116,6 +127,22 @@ namespace C3Runtime
                 botBaseline = snapshot;
                 bots.ResetPerformanceWindow();
             }
+        }
+
+        // Real milliseconds a tick may take at the match's speed.
+        private double Budget() => 1000d * inner.Timestep / Math.Max(0.01f, matchTime.GetSingleton<C3MatchTime>().Speed);
+
+        // The match also stands still between ticks: a save, the bots or
+        // the network took the frame. A frame that waits for its time does
+        // too, for one budget at most.
+        private void NoteGap()
+        {
+            if (performance is not { SampleAccepted: true } || lastTickEnd == 0) return;
+            double gap = (Stopwatch.GetTimestamp() - lastTickEnd) * 1000d / Stopwatch.Frequency;
+            double budget = Budget();
+            if (gap < budget + longTicks.Over(budget) / 2) return;
+            longTicks.Add(clock.GetSingleton<C3SimulationClock>().Tick, gap, null, FormattableString.Invariant(
+                $"between ticks, bots={(world.GetExistingSystemManaged<C3BotSystem>()?.LastFrameSeconds ?? 0) * 1000:F1}"));
         }
 
         private void Log()

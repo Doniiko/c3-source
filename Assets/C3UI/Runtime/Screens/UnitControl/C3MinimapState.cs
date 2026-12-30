@@ -11,8 +11,10 @@ namespace C3UI.Screens.UnitControl
     public readonly struct C3MinimapPlayer
     {
         public C3MinimapPlayer(string name, int colorIndex, bool disconnected = false, int? score = null,
-            bool defeated = false, int team = 0, uint slot = 0, bool host = false, string? bot = null)
+            bool defeated = false, int team = 0, uint slot = 0, bool host = false, string? bot = null,
+            C3Objects.C3Relation relation = C3Objects.C3Relation.None)
         {
+            Relation = relation;
             Name = name;
             Bot = bot;
             ColorIndex = colorIndex;
@@ -32,9 +34,20 @@ namespace C3UI.Screens.UnitControl
         public int Team { get; }
         public uint Slot { get; }
         public bool Host { get; }
+        // Marked while the setting RelationMarks shows it.
+        public C3Objects.C3Relation Relation { get; }
 
         // A human seat that no connection plays right now.
         public bool Disconnected { get; }
+
+        // Whether only the score differs, and both or neither have one.
+        internal bool SameButScore(in C3MinimapPlayer other) =>
+            Name == other.Name && Bot == other.Bot && ColorIndex == other.ColorIndex && Disconnected == other.Disconnected &&
+            Defeated == other.Defeated && Team == other.Team && Slot == other.Slot && Host == other.Host && Relation == other.Relation &&
+            Score.HasValue == other.Score.HasValue;
+
+        internal C3MinimapPlayer WithScore(int score) =>
+            new(Name, ColorIndex, Disconnected, score, Defeated, Team, Slot, Host, Bot, Relation);
 
     }
 
@@ -50,10 +63,10 @@ namespace C3UI.Screens.UnitControl
             (Position, Color, Building, Selected) = (position, color, building, selected);
 
         // An owner no participant lists draws in its slot's colour;
-        // mercenaries draw in their own neutral colour past the 16 playing slots.
+        // mercenaries draw in their own neutral colour past the players'.
         public static int UnlistedColor(uint owner) => owner == C3World.C3MercenaryPlayer.Slot.Value
             ? C3World.C3MercenaryPlayer.Color
-            : (int)math.clamp(owner, 1u, 16u) - 1;
+            : (int)math.clamp(owner, 1u, (uint)C3World.C3MercenaryPlayer.Color) - 1;
     }
 
     // A ping's marker: its minimap point, its sender's colour and how far

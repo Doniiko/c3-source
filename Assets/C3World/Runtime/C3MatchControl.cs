@@ -89,7 +89,7 @@ namespace C3World
             // speed at any time, and a multiplayer one only when the lobby
             // chose Adjustable.
             StartsPaused = rules.StartPaused;
-            Speed = speed;
+            Speed = ChosenSpeed = speed;
         }
 
         // Sets the match's speed and controls the match from here.
@@ -119,6 +119,7 @@ namespace C3World
             transport.Handle(C3Packets.KickSpectator, OnKickSpectator);
             transport.Handle(C3Packets.ChatSend, OnChatSend);
             transport.Handle(C3Packets.PingSend, OnPingSend);
+            transport.Handle(C3Packets.TreatySend, OnTreatySend);
             transport.Handle(C3Packets.Command, OnCommand);
             transport.Handle(C3Packets.Shutdown, OnShutdown);
             transport.Handle(C3Packets.StopServer, OnStopServer);
@@ -178,6 +179,11 @@ namespace C3World
 
         // Simulated seconds per real second; see C3MatchTime.
         public float Speed { get; private set; }
+
+        // The speed the match was set to; Speed is lower while the server
+        // cannot keep it (C3AutoSpeed).
+        public float ChosenSpeed { get; private set; }
+        private readonly C3AutoSpeed autoSpeed = new();
 
         internal double AbsenceRate =>
             C3AbsenceClock.Rate(holdingStart, overlayHold, Holds, players.AnyonePlayingConnected, Speed);
@@ -249,15 +255,50 @@ namespace C3World
                 throw new ArgumentOutOfRangeException(nameof(speed));
             }
 
-            if (Speed == speed)
+            // A speed set by hand is played at once, whatever Automatic speed
+            // had made of the last.
+            autoSpeed.Reset();
+            Apply(speed, speed);
+        }
+
+        private void Apply(float speed, float chosen)
+        {
+            if (Speed == speed && ChosenSpeed == chosen) return;
+            bool changed = Speed != speed;
+            if (changed) session.SetSpeed(speed);
+            Speed = speed;
+            ChosenSpeed = chosen;
+            transport.BroadcastOutOfBand(C3SpeedChangedCodec.Packet(new C3SpeedChanged(speed, chosen)));
+            if (changed) SpeedChanged?.Invoke(speed);
+        }
+
+        // Called every frame, paused too. A match played in steps has no
+        // pace to keep.
+        internal void UpdateAutoSpeed()
+        {
+            if (session.World.GetExistingSystemManaged<C3MatchTimeSystem>() is not { Stepper: null, Ticks: { Owed: null } ticks }) return;
+            if (IsPaused || holdingStart)
             {
+                autoSpeed.Suspend();
                 return;
             }
 
-            session.SetSpeed(speed);
-            Speed = speed;
-            transport.BroadcastOutOfBand(C3SpeedChangedCodec.Packet(new C3SpeedChanged(speed)));
-            SpeedChanged?.Invoke(speed);
+            double now = Time.realtimeSinceStartupAsDouble;
+            if (!autoSpeed.Due(now)) return;
+            C3MatchRules rules = session.Rules;
+            if (!rules.AutoSpeed)
+            {
+                if (Speed == ChosenSpeed) return;
+                autoSpeed.Reset();
+                Apply(ChosenSpeed, ChosenSpeed);
+                return;
+            }
+
+            float next = autoSpeed.Update(now, ticks.Played, ticks.BusySeconds, Speed, ChosenSpeed,
+                rules.AutoSpeedFloor, ticksPerSecond);
+            if (next == Speed) return;
+            C3PlainLog.Write("{0}", FormattableString.Invariant($"C3 match speed {Speed:0.##}x -> {next:0.##}x by itself, {ChosenSpeed:0.##}x is chosen."));
+            Apply(next, ChosenSpeed);
         }
 
         // A server with seated players holds from before its first tick
@@ -380,6 +421,7 @@ namespace C3World
             transport.Unhandle(C3Packets.SetSpectatorPolicy, OnSetSpectatorPolicy);
             transport.Unhandle(C3Packets.KickSpectator, OnKickSpectator);
             transport.Unhandle(C3Packets.ChatSend, OnChatSend);
+            transport.Unhandle(C3Packets.TreatySend, OnTreatySend);
             transport.Unhandle(C3Packets.Command, OnCommand);
             transport.Unhandle(C3Packets.Shutdown, OnShutdown);
             transport.Unhandle(C3Packets.StopServer, OnStopServer);
@@ -439,7 +481,7 @@ namespace C3World
             transport.SendOutOfBand(peerId, C3ServerHelloCodec.Packet(new C3ServerHello(
                 C3NetworkProtocol.Version, C3Build.Version, matchId, ticksPerSecond, IsPaused,
                 Speed, SpeedAdjustable, holdingStart, PausedBy, Holds, PauseRule,
-                IsPaused ? ResumesInMilliseconds() : 0)));
+                IsPaused ? ResumesInMilliseconds() : 0, ChosenSpeed)));
 
         // A playing player dropped: the match waits for it until a playing
         // player resumes it, as a pause of the dropped player's under the
@@ -661,6 +703,12 @@ namespace C3World
         // point off the map's edges is kept to them, one that is no number
         // goes nowhere, and so does a drawing of fewer than two points or
         // more than its limit.
+        private void OnTreatySend(int peerId, in C3TreatyCommand message)
+        {
+            if (players.TryGetPlayer(peerId, out int player) && !players.Spectates(player))
+                players.RequestTreaty(player, message);
+        }
+
         private void OnPingSend(int peerId, in C3PingSend message)
         {
             if (!players.TryGetPlayer(peerId, out int player) || players.Spectates(player)) return;
@@ -815,6 +863,7 @@ namespace C3World
             transport.Handle(C3Packets.SpectatorAdminRejected, OnSpectatorAdminRejected);
             transport.Handle(C3Packets.Chat, OnChat);
             transport.Handle(C3Packets.Ping, OnPing);
+            transport.Handle(C3Packets.TreatyState, OnTreatyState);
             transport.Handle(C3Packets.SpectatorChat, OnSpectatorChat);
             transport.Handle(C3Packets.MatchEnded, OnMatchEnded);
             transport.Handle(C3Packets.MatchEndsIn, OnMatchEndsIn);
@@ -864,6 +913,11 @@ namespace C3World
 
         // The server's match speed; the client world follows it.
         public float Speed { get; private set; } = C3MatchSpeeds.RealTime;
+
+        // The speed the match is set to; the server plays a lower one while
+        // it cannot keep it.
+        public float ChosenSpeed { get; private set; } = C3MatchSpeeds.RealTime;
+        public bool SpeedLowered => Speed < ChosenSpeed;
 
         public bool SpeedAdjustable => session.LiveRules is { } rules && IsMultiplayer(out bool multiplayer)
             ? !multiplayer || rules.AdjustableSpeed
@@ -1022,7 +1076,7 @@ namespace C3World
         {
             if (!C3WorldCatalogAccess.TryGet(session.World.EntityManager, out C3WorldCatalogs? catalogs)) return;
             C3MatchPresets presets = catalogs.Presets;
-            int current = presets.NearestSpeed(Speed);
+            int current = presets.NearestSpeed(ChosenSpeed);
             if (current < 0) return;
             int next = Math.Clamp(current + direction, 0, presets.Speeds.Count - 1);
             if (next != current) RequestSpeed(presets.Speeds.Rows[next].Speed);
@@ -1049,6 +1103,14 @@ namespace C3World
         // The server routes the ping to the sender's team, this client too.
         public void SendPing(in C3PingSend ping) =>
             transport.SendOutOfBandToServer(C3PingSendCodec.Packet(ping));
+
+        // This player's word on a treaty; the server answers with the state.
+        public void SendTreaty(in C3TreatyCommand command) =>
+            transport.SendOutOfBandToServer(C3TreatyCommand.Packet(command));
+
+        // What the server last told of treaties: null where the match has none.
+        public C3TreatyState? Treaties { get; private set; }
+        public event Action<C3TreatyState>? TreatiesChanged;
 
         // A ping from this client's team, or its own.
         public event Action<C3Ping>? PingReceived;
@@ -1145,6 +1207,7 @@ namespace C3World
             transport.Unhandle(C3Packets.MatchEnded, OnMatchEnded);
             transport.Unhandle(C3Packets.MatchEndsIn, OnMatchEndsIn);
             transport.Unhandle(C3Packets.RecordingFlushed, OnRecordingFlushed);
+            transport.Unhandle(C3Packets.TreatyState, OnTreatyState);
             transport.Unhandle(C3Packets.CommandReply, OnCommandReply);
             transport.Unhandle(C3Packets.RecordingTrouble, OnRecordingTrouble);
         }
@@ -1169,6 +1232,7 @@ namespace C3World
             Holds = message.PauseHolds;
             ResumesAt = ResumeTime(message.ResumesIn);
             ApplyPaused(message.Paused);
+            ChosenSpeed = message.ChosenSpeed;
             ApplySpeed(message.Speed);
             ServerBuild = message.Protocol != C3NetworkProtocol.Version
                 ? (message.Build.Length != 0 ? message.Build : $"protocol {message.Protocol}")
@@ -1206,6 +1270,7 @@ namespace C3World
 
         private void OnSpeedChanged(int peerId, in C3SpeedChanged message)
         {
+            ChosenSpeed = message.Chosen;
             if (ApplySpeed(message.Speed))
             {
                 SpeedChanged?.Invoke(message.Speed);
@@ -1239,6 +1304,12 @@ namespace C3World
                 if (chat.Count > C3ServerPlayerViewSystem.ChatBacklogLines) chat.RemoveAt(0);
                 ChatReceived?.Invoke(message.Player, message.Text, message.AlliesOnly);
             }
+        }
+
+        private void OnTreatyState(int peerId, in C3TreatyState message)
+        {
+            Treaties = message;
+            TreatiesChanged?.Invoke(message);
         }
 
         private void OnPing(int peerId, in C3Ping message)

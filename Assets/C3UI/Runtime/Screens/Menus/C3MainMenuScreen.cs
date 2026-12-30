@@ -24,7 +24,6 @@ namespace C3UI.Screens.Menu
         // and its button.
         private (VisualElement Screen, C3Modal Window, C3Button Button)? section;
 
-        private readonly C3Image artwork;
         private readonly C3Button campaign;
         private readonly C3Button customGame;
         private readonly C3Button multiplayer;
@@ -38,6 +37,7 @@ namespace C3UI.Screens.Menu
         private readonly C3Button rejoin;
         private readonly C3Button abandon;
         private readonly C3Button stopServer;
+        private readonly C3Button handover;
         private readonly Label rejoinStatus;
         private C3ConfirmDialog? confirmation;
         // The open confirmation is Stop server's.
@@ -49,6 +49,8 @@ namespace C3UI.Screens.Menu
         private bool abandonable;
         // The player's own server plays on without it: Stop server ends it.
         private bool stoppable;
+        // The match goes on without its host's computer, here or in another player's room.
+        private bool handsOver;
         private readonly List<C3Button> buttons = new();
         private readonly C3ScreenNotice notice;
         private bool busy;
@@ -65,7 +67,9 @@ namespace C3UI.Screens.Menu
             VisualTreeAsset template = Resources.Load<VisualTreeAsset>("C3MainMenu")
                 ?? throw new InvalidOperationException("C3MainMenu.uxml is missing.");
             template.CloneTree(this);
-            artwork = this.Q<C3Image>("background");
+            C3Image artwork = this.Q<C3Image>("background");
+            artwork.Source = C3Backgrounds.Menu;
+            artwork.BackgroundSize = C3BackgroundSize.Cover;
             sidebar = this.Q<C3Sidebar>("sidebar");
             sidebar.Centered = true;
             workspace = this.Q("workspace");
@@ -106,6 +110,7 @@ namespace C3UI.Screens.Menu
             rejoin = Bind("rejoin-button", () => RejoinRequested?.Invoke());
             abandon = Bind("abandon", ConfirmAbandon);
             stopServer = Bind("stop-server", ConfirmStopServer);
+            handover = Bind("handover", () => HandoverRequested?.Invoke());
             rejoinStatus = this.Q<Label>("rejoin-status");
             C3UiText.ApplyKey(this.Q<Label>("rejoin-title"), "ui.rejoin.title", "Match in progress");
             C3UiText.ApplyKey(this.Q<Label>("rejoin-description"), "ui.rejoin.description",
@@ -113,10 +118,8 @@ namespace C3UI.Screens.Menu
             buttons.Add(rejoin);
             buttons.Add(abandon);
             buttons.Add(stopServer);
+            buttons.Add(handover);
             foreach (C3Button button in buttons) button.SetEnabled(IsInteractive(button));
-
-            RegisterCallback<GeometryChangedEvent>(_ => artwork.BackgroundSize =
-                contentRect.width / contentRect.height > 1920f / 1024f ? C3BackgroundSize.AutoHeight : C3BackgroundSize.AutoWidth);
         }
 
         public event Action? CampaignRequested;
@@ -128,7 +131,7 @@ namespace C3UI.Screens.Menu
         public event Action? AddonsRequested;
         public event Action? AchievementsRequested;
         public event Action? ExitRequested;
-        // Main Menu beside a section: back to the centred menu.
+        // Main Menu beside a section: back to the menu alone.
         public event Action? BackRequested;
         public event Action? RejoinRequested;
 
@@ -138,6 +141,9 @@ namespace C3UI.Screens.Menu
 
         // Raised once the host confirmed stopping its server for everyone.
         public event Action? StopServerRequested;
+
+        // The match goes on from a copy: here, or in the room it goes on in already.
+        public event Action? HandoverRequested;
 
         // The remembered match's line on the rejoin paper; null hides the
         // paper. Rejoin waits for the match server to answer (available);
@@ -158,7 +164,18 @@ namespace C3UI.Screens.Menu
             {
                 CloseConfirmation();
                 ShowStopServer(false);
+                ShowHandover(null);
             }
+        }
+
+        // The rejoin paper's way on with a match whose host's computer is
+        // gone, in Rejoin's place; null hides it, as ShowRejoin(null) does.
+        public void ShowHandover(string? caption)
+        {
+            handsOver = caption != null;
+            handover.style.display = handsOver ? DisplayStyle.Flex : DisplayStyle.None;
+            if (caption != null) handover.Caption = caption;
+            handover.SetEnabled(!busy && handsOver);
         }
 
         // The rejoin paper's Stop server, for the player's own server that
@@ -204,7 +221,7 @@ namespace C3UI.Screens.Menu
             sidebar.WindowWidth = authoredWidth;
         }
 
-        // Centres the menu again when screen is the one beside it.
+        // The menu stands alone again when screen is the one beside it.
         public void CloseSection(VisualElement screen)
         {
             if (section is not { } open || open.Screen != screen) return;
@@ -235,7 +252,7 @@ namespace C3UI.Screens.Menu
             button == editor ||
             button == settings || button == addons || button == achievements || button == exit ||
             button == rejoin && (rejoinable || retriable) || button == abandon && abandonable ||
-            button == stopServer && stoppable;
+            button == stopServer && stoppable || button == handover && handsOver;
 
         private void ConfirmAbandon()
         {

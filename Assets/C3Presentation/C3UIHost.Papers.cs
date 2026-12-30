@@ -56,8 +56,11 @@ namespace C3Presentation
             offered.Changed += () =>
             {
                 if (rejoins.Offered != offered) return;
-                mainMenu?.ShowRejoin(offered.Text, offered.CanRejoin, offered.CanRetry, offered.Stopped);
+                C3Handover? handover = session.Backups.Offer(offered);
+                mainMenu?.ShowRejoin(handover?.Text ?? offered.Text, offered.CanRejoin, offered.CanRetry,
+                    offered.Stopped || handover is { Offers: true });
                 mainMenu?.ShowStopServer(offered.CanStopServer);
+                mainMenu?.ShowHandover(CaptionOf(handover));
             };
             offered.Gone += _ =>
             {
@@ -82,7 +85,23 @@ namespace C3Presentation
             C3Rejoin? offered = session.Rejoins.Offered;
             session.Rejoins.Offered = null;
             mainMenu?.ShowRejoin(null, false);
-            if (offered != null) session.Rejoins.GiveUpInBackground(offered);
+            if (offered == null) return;
+            session.Backups.Delete(offered.Match.Room);
+            session.Rejoins.GiveUpInBackground(offered);
+        }
+
+        // The button of what there is to do about a match whose host's
+        // computer is gone; null for none.
+        private string? CaptionOf(C3Handover? handover) =>
+            handover is not { Offers: true } ? null
+            : handover.Entered != null ? session.Text.Key("ui.handover.enter", "Join the match")
+            : session.Text.Key("ui.handover.continue", "Continue on my PC");
+
+        private void TakeOverFromMenu()
+        {
+            if (session.Flow.Transitioning || session.Rejoins.Offered is not { } offered ||
+                session.Backups.Offer(offered) is not { Offers: true } handover) return;
+            OpenHandover(handover, offered.Match.Room);
         }
 
         // Rejoin joins over the connection that showed the match status, or
@@ -145,18 +164,33 @@ namespace C3Presentation
             C3Rejoin offered = rejoins.New(match);
             disconnected = paper;
             rejoins.Reconnect = offered;
-            void ShowReason(string? reason)
+            void ShowText(string? shown)
             {
-                message.text = reason ?? string.Empty;
-                message.style.display = reason == null ? DisplayStyle.None : DisplayStyle.Flex;
+                message.text = shown ?? string.Empty;
+                message.style.display = shown == null ? DisplayStyle.None : DisplayStyle.Flex;
             }
+            void ShowReason(string? reason) => ShowText(reason == null ? null : session.Text.Refusal(reason));
             // Why: a refusal, the last try's failure, else the drop itself.
             void ShowReconnect(bool shown) =>
                 paper.ConfirmButton.style.display = shown ? DisplayStyle.Flex : DisplayStyle.None;
+            C3Button takeOver = null!;
+            takeOver = paper.AddAction(session.Text.Key("ui.handover.continue", "Continue on my PC"), () =>
+            {
+                if (session.Flow.Transitioning || disconnected != paper ||
+                    session.Backups.Offer(offered, lost) is not { Offers: true } handover) return;
+                string room = offered.Match.Room;
+                ReleaseReconnect();
+                ReturnToMainMenu(() => OpenHandover(handover, room));
+            });
             void Show()
             {
-                ShowReason(offered.Reason ?? failure);
+                C3Handover? handover = session.Backups.Offer(offered, lost);
+                if (handover != null) ShowText(handover.Text);
+                else ShowReason(offered.Reason ?? failure);
                 ShowReconnect(offered.CanRejoin || offered.CanRetry);
+                string? caption = CaptionOf(handover);
+                takeOver.style.display = caption != null ? DisplayStyle.Flex : DisplayStyle.None;
+                if (caption != null) takeOver.Caption = caption;
             }
             offered.Changed += () =>
             {
@@ -169,6 +203,7 @@ namespace C3Presentation
                 rejoins.Reconnect = null;
                 ShowReason(shown ?? failure);
                 ShowReconnect(false);
+                takeOver.style.display = DisplayStyle.None;
             };
             paper.Confirmed += () =>
             {
@@ -188,8 +223,9 @@ namespace C3Presentation
             paper.Cancelled += () =>
             {
                 if (session.Flow.Transitioning || disconnected != paper) return;
-                // A server gone for good leaves nothing for the menu's Rejoin.
-                if (offered.CanLeave) offered.Abandon();
+                // A server gone for good leaves nothing for the menu's Rejoin,
+                // but a copy of the match, or its room elsewhere.
+                if (offered.CanLeave && session.Backups.Offer(offered, lost) == null) offered.Abandon();
                 ReleaseReconnect();
                 ReturnToMainMenu();
             };

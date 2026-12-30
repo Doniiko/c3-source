@@ -114,6 +114,7 @@ namespace C3Lobby
         // http(s) becomes ws(s).
         private static Uri Socket(Uri server, string path)
         {
+            server = C3Runtime.C3Build.Server?.Secure(server) ?? server;
             UriBuilder builder = new(new Uri(C3CoordinatorApi.Root(server), path))
             {
                 Scheme = server.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
@@ -275,6 +276,23 @@ namespace C3Lobby
         public JObject[] rooms = Array.Empty<JObject>();
         public C3CentralMember[] members = Array.Empty<C3CentralMember>();
         public C3CentralIceServer[] ice = Array.Empty<C3CentralIceServer>();
+
+        // advice: the member who should host, why (connection, computer or
+        // memory; empty when it hosts already), and what each measured.
+        public string best = string.Empty;
+        public string why = string.Empty;
+        public C3CentralComputer[] computers = Array.Empty<C3CentralComputer>();
+
+        // strengths: the room's players who won or lost against others before.
+        public C3CentralStrength[] strengths = Array.Empty<C3CentralStrength>();
+    }
+
+    // A chess rating by the matches the coordinator keeps; 1000 is usual.
+    public sealed class C3CentralStrength
+    {
+        [JsonProperty("id")]
+        public string member = string.Empty;
+        public int strength;
     }
 
     public sealed class C3CentralUser
@@ -320,6 +338,9 @@ namespace C3Lobby
         public string version = string.Empty;
         public string watch = string.Empty;
         public int members;
+
+        // The room whose match this one goes on with (C3MatchBackups).
+        public string continues = string.Empty;
 
         // A hosted room's addons that are always on, by id.
         public List<string> required = new();

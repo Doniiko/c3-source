@@ -35,6 +35,7 @@ namespace C3Lobby
         private bool listening;
         // A member's connection to the host it connected to.
         private uint hostConnection;
+        private readonly C3RouteTrial trial = new();
         private string connectedHost = string.Empty;
         // The host's match server (a child process), once the match starts.
         private C3ServerProcess? matchServer;
@@ -85,7 +86,7 @@ namespace C3Lobby
         {
             if (link == null) return false;
             foreach (KeyValuePair<uint, string> peer in peers)
-                if (peer.Value == member) return link.Send(peer.Key, C3SaveLane.Lane, true, data, length);
+                if (peer.Value == member && peer.Key != trial.Connection) return link.Send(peer.Key, C3SaveLane.Lane, true, data, length);
             return false;
         }
 
@@ -102,7 +103,7 @@ namespace C3Lobby
         private uint? ConnectionOf(string member)
         {
             foreach (KeyValuePair<uint, string> peer in peers)
-                if (peer.Value == member) return peer.Key;
+                if (peer.Value == member && peer.Key != trial.Connection) return peer.Key;
             return null;
         }
 
@@ -178,8 +179,17 @@ namespace C3Lobby
         {
             foreach (KeyValuePair<uint, string> peer in peers)
             {
+                if (peer.Key == trial.Connection) continue;
                 if (link != null && peer.Value == member && link.TryGetStats(peer.Key, out C3LinkStats stats))
                 {
+                    // What the match will have.
+                    if (peer.Key == hostConnection && C3GnsLink.PreferRelay)
+                    {
+                        milliseconds = trial.RelayMilliseconds;
+                        route = "a TURN relay";
+                        return true;
+                    }
+
                     link.TryGetRoute(peer.Key, out _, out route);
                     milliseconds = stats.PingMilliseconds;
                     return true;
@@ -189,6 +199,27 @@ namespace C3Lobby
             milliseconds = 0;
             route = string.Empty;
             return false;
+        }
+
+        // A member's direct route to the host may be far slower than the way
+        // through the TURN relay, and ICE never compares them.
+        private void UpdateTrial()
+        {
+            if (link == null || hostConnection == 0) return;
+            uint opened = trial.Connection;
+            switch (trial.Update(link, hostConnection, peers.ContainsKey(hostConnection)))
+            {
+                case C3RouteTrial.Step.Start when room!.Member(room.Host) is { } host:
+                    trial.Started(link.ConnectPeerByRelay(host.p2p));
+                    break;
+                case C3RouteTrial.Step.Decided:
+                    if (trial.Connection == 0) peers.Remove(opened);
+                    C3GnsLink.PreferRelay = trial.RelayIsFaster;
+                    Debug.Log($"Central room: the host answers in {trial.DirectMilliseconds} ms directly and " +
+                        $"{(trial.RelayMilliseconds < 0 ? "not at all" : $"in {trial.RelayMilliseconds} ms")} by relay; " +
+                        $"the match takes the {(trial.RelayIsFaster ? "relay" : "direct route")}.");
+                    break;
+            }
         }
 
         public void Update()
@@ -220,6 +251,14 @@ namespace C3Lobby
                     peers.Remove(hostConnection);
                 }
 
+                if (trial.Connection != 0)
+                {
+                    link.Close(trial.Connection, false);
+                    peers.Remove(trial.Connection);
+                }
+
+                trial.Reset();
+                C3GnsLink.PreferRelay = false;
                 connectedHost = room.Host;
                 hostConnection = link.ConnectPeer(host.p2p);
             }
@@ -235,6 +274,7 @@ namespace C3Lobby
                 }
             }
 
+            UpdateTrial();
             events.Clear();
             link.Poll(events);
             CarrySignals();
@@ -257,6 +297,7 @@ namespace C3Lobby
 
                 peers.Remove(linkEvent.Connection);
                 link.Close(linkEvent.Connection, false);
+                if (linkEvent.Connection == trial.Connection) trial.Lost();
                 if (linkEvent.Connection == hostConnection)
                 {
                     // ICE failed or the host went away: the failure rate to
@@ -271,6 +312,8 @@ namespace C3Lobby
             link.Receive(messages);
             foreach (C3LinkMessage message in messages)
             {
+                // The host may answer on either: then the trial stays open.
+                if (message.Connection == trial.Connection) trial.Keep = true;
                 if (message.Lane == C3SaveLane.Lane && peers.TryGetValue(message.Connection, out string? member))
                     SaveReceived?.Invoke(member, link.Bytes(message).ToArray());
             }

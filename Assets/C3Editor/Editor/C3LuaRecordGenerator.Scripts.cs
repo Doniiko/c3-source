@@ -19,7 +19,6 @@ namespace C3Editor
     internal static partial class C3LuaRecordGenerator
     {
         private const string ScriptBindingsPath = "Assets/C3Scripting/C3ScriptBindings.g.cs";
-        private const string TestBindingsPath = "Assets/C3Editor/Editor/Director/C3ScriptTestBindings.g.cs";
         // The types-only modules of @engine/..., one a module the hosts serve.
         private const string EnginePath = "builtin/engine/";
         private const string HostRowsPath = "builtin/host/gen/rows.g.luau";
@@ -167,7 +166,6 @@ namespace C3Editor
             if (IsNumber(type)) return "number";
             if (IsPoint(type)) return "vector";
             if (type == typeof(C3ScriptHandle)) return C3ScriptHandle.Kind;
-            if (type == typeof(C3ScriptCallback)) return "() -> ()";
             // Plain data the engine hands a script.
             if (type == typeof(object)) return "any";
             if (type == typeof(C3ScriptObject))
@@ -198,33 +196,21 @@ namespace C3Editor
         private static IEnumerable<(string Path, string Content)> ScriptFiles(List<ScriptFunction> functions, Type[] reached,
             Type[] records, Type[] all)
         {
-            List<ScriptFunction> tests = ScriptFunctions(new[] { typeof(C3ScriptTests) });
-            Assembly editor = typeof(C3ScriptTests).Assembly;
-            Type[] testRecords = ScriptRecords(Records(editor), tests, editor);
             Type[] plain = reached.Where(record => !IsRow(record)).ToArray();
             Type[] rows = reached.Where(IsRow).OrderBy(row => row.Name, StringComparer.Ordinal).ToArray();
-            HashSet<Type> read = Read(all.Where(record => !IsColumns(record) && !IsRow(record)).Concat(testRecords).ToArray());
+            HashSet<Type> read = Read(all.Where(record => !IsColumns(record) && !IsRow(record)).ToArray());
             List<ScriptComponent> components = ScriptComponents();
             yield return (ScriptBindingsPath, ScriptBindings(functions, plain, read, components));
-            // The scenario harness's bindings stay in the Editor with its
-            // records, which their own glue pushes before the game's.
-            StringBuilder testBindings = ScriptBindingsHeader();
-            AppendScriptBindings(testBindings, tests, read, components, TestGlue);
-            testBindings.Append("\nnamespace C3Scripting\n{\n");
-            AppendGlue(testBindings, TestGlue, testRecords.Where(record => !IsRow(record)).ToArray(), Glue);
-            testBindings.Append("}\n");
-            yield return (TestBindingsPath, testBindings.ToString());
             foreach ((string path, string content) in EntityPlanFiles(components))
                 yield return (path, content);
-            Type[] moduleRecords = records.Where(record => !IsRow(record)).Concat(testRecords).ToArray();
-            foreach ((string path, string content) in ScriptModules(functions.Concat(tests).ToList(), moduleRecords, read, components))
+            Type[] moduleRecords = records.Where(record => !IsRow(record)).ToArray();
+            foreach ((string path, string content) in ScriptModules(functions, moduleRecords, read, components))
                 yield return (path, content);
             yield return (HostRowsPath, ScriptRowSets(rows));
         }
 
-        // The classes that push what a function answers: the game's, and
-        // the scenario harness's, which knows its records too.
-        private const string Glue = "C3ScriptGlue", TestGlue = "C3ScriptTestGlue";
+        // The class that pushes what a function answers.
+        private const string Glue = "C3ScriptGlue";
 
         private static StringBuilder ScriptBindingsHeader() =>
             new($"// {Header}\n#nullable enable\nusing System;\nusing C3Lua;\nusing C3Scripting;\n");
@@ -368,7 +354,6 @@ namespace C3Editor
                     ? $"C3ScriptArgument.Text(stack, {index}, \"{call}\")"
                     : $"C3ScriptArgument.Text(stack, {index}, \"{call}\") ?? string.Empty";
             if (type == typeof(bool)) return $"C3ScriptArgument.Flag(stack, {index}, \"{call}\")";
-            if (type == typeof(C3ScriptCallback)) return $"C3ScriptCallback.Read(stack, {index}, \"{call}\")";
             if (IsPoint(type)) return $"C3ScriptArgument.Point(stack, {index}, \"{call}\")";
             if (value.IsEnum)
                 return value == type

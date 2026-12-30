@@ -169,6 +169,74 @@ namespace C3Presentation
             Watch(joined);
         }
 
+        // A match whose host's computer is gone goes on from this player's
+        // copy of it, in a room this player hosts, or in the room of the
+        // player who keeps the copy. The main menu shows already.
+        private void OpenHandover(C3Handover handover, string lostRoom)
+        {
+            if (session.Flow.Transitioning || controls == null || mainMenu == null || !handover.Offers) return;
+            multiplayerMode = C3MultiplayerMode.Online;
+            OpenMultiplayer(null);
+            if (multiplayer == null) return;
+            (string gameName, string password) = session.Backups.RoomOf(lostRoom) ?? (string.Empty, string.Empty);
+            if (handover.Entered is { ContinuedIn: { } key } found)
+            {
+                // After a restart nobody but the player knows the password: the list asks for it.
+                if (found.Password && password.Length == 0)
+                {
+                    multiplayer.ShowStatus(session.Text.Key("ui.handover.password",
+                        "The match goes on in %name%'s room, which asks for its password. Choose it in the list.")
+                        .Replace("%name%", found.ContinuedBy));
+                    return;
+                }
+                IC3RoomConnector network = session.Rooms.In(C3MultiplayerMode.Online);
+                _ = EnterRoomAsync(network, key, joined => OpenJoinRoom(network, password, joined), again: true,
+                    password: password);
+            }
+            else if (handover.Copy is { } copy) _ = ContinueFromCopyAsync(copy, gameName, password);
+        }
+
+        private async Task ContinueFromCopyAsync(C3MatchCopy copy, string gameName, string password)
+        {
+            C3MultiplayerMenu browser = multiplayer!;
+            if (C3ServerProcessSettings.ResolveLanExecutable(process) == null)
+            {
+                browser.ShowStatus(session.Text.Key("ui.lobby.no_server",
+                    "Hosting a room needs the built game (Project Settings > C3)."));
+                return;
+            }
+
+            string path;
+            try
+            {
+                // Among the saved games from here on, whatever becomes of the room.
+                string matches = process.UserData.Matches;
+                path = await Task.Run(() => C3MatchFiles.Adopt(copy.Path, matches));
+            }
+            catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
+            {
+                Debug.LogException(exception);
+                if (multiplayer == browser)
+                    browser.ShowStatus(session.Text.Key("ui.handover.failed", "The copy of the match could not be opened."),
+                        exception.Message);
+                return;
+            }
+
+            if (multiplayer != browser) return;
+            Debug.Log($"C3 goes on with the match of room {copy.Room} from this player's copy: {path}.");
+            IC3RoomConnector network = session.Rooms.In(C3MultiplayerMode.Online);
+            await EnterRoomAsync(network, null, joined =>
+            {
+                joined.Continue(copy.Room);
+                CreateHostRoom(network, gameName, password, joined);
+                if (hostRoom is not { } room) return;
+                _ = room.PickSaveAsync(path);
+                room.Screen.AddChatNotice(() => session.Text.Key("ui.handover.room",
+                    "The match goes on from %time%. Wait for the others, then start. An empty seat can be given to a bot.")
+                    .Replace("%time%", C3MatchBackups.TimeOf(copy.Seconds)));
+            }, again: true, password: password);
+        }
+
         private void JoinListedRoom(C3MultiplayerRoom listed, string password)
         {
             if (multiplayer == null) return;
@@ -414,6 +482,8 @@ namespace C3Presentation
             string? server = C3ServerProcessSettings.ResolveLanExecutable(process);
             if (server == null) return;
             C3HostRoom room = hostRoom;
+            // Should its own computer drop out, the host enters the room the match goes on in as it was named here.
+            session.Backups.Started(room.RoomKey, room.Summary.GameName, room.Lobby.State.Password);
             C3MatchStart? hosted;
             using (C3MatchFlow.Transition? transition = session.Flow.TryBeginTransition())
             {
@@ -447,6 +517,7 @@ namespace C3Presentation
         private void StartJoinedMatch(C3JoinRoom room, C3LobbyStartMessage start)
         {
             if (session.Flow.Transitioning || joinRoom != room || room.Screen == null || lifetime == null) return;
+            session.Backups.Started(room.RoomKey, room.GameName, room.Password);
             C3MatchStart joined = session.Flow.Joined(session, room, start);
             room.Screen.ShowLaunching();
             _ = LaunchAsync(joined, room.Screen, lifetime.Token, describe: loading =>

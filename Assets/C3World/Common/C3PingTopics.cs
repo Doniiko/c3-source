@@ -39,6 +39,25 @@ namespace C3World
             return icon.Length > 0;
         }
 
+        // An allied bot's answer to a player's ping: the bot's slot and what
+        // it says. Only the server sends one: Known leaves it out.
+        private const string BotPrefix = "bot:";
+
+        public static string BotAnswer(uint slot, string answer) =>
+            BotPrefix + slot.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + answer;
+
+        public static bool TryBotAnswer(string topic, out uint slot, out string answer)
+        {
+            slot = 0;
+            answer = string.Empty;
+            if (!topic.StartsWith(BotPrefix, StringComparison.Ordinal)) return false;
+            int end = topic.IndexOf(':', BotPrefix.Length);
+            if (end < 0 || !uint.TryParse(topic[BotPrefix.Length..end], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out slot)) return false;
+            answer = topic[(end + 1)..];
+            return answer.Length > 0;
+        }
+
         public static bool Known(string topic) =>
             topic is Population or IdlePeasants or IdleMines || TryResource(topic, out _) || TryStat(topic, out _);
     }

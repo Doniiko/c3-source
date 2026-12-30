@@ -30,6 +30,7 @@ local enemies = require "@pkg/strategy/enemies"
 local posture = require "@pkg/strategy/posture"
 local memory = require "@pkg/strategy/memory"
 local head = require "@pkg/strategy/head"
+local wishes = require "@pkg/strategy/wishes"
 local strategy = require "@pkg/war/strategy"
 local squads = require "@pkg/war/squads"
 local orders = require "@pkg/war/orders"
@@ -47,6 +48,10 @@ local MATURE_WORKERS = 64
 -- The detachment thinks this often, in game seconds.
 local DETACHMENT_SECONDS = 5
 local detached_at = -math.huge
+-- Until then a seat without a centre is one whose match only begins.
+local FOUNDING_SECONDS = 240
+-- The town stood: a seat without a centre since then has lost it.
+local settled = false
 local catalog_ready = false
 local state_loaded = false
 
@@ -78,46 +83,44 @@ local function detach()
       end
       committed = ids
    end
+   -- Nor does it take those an allied player sent somewhere.
+   local sent = forces.by_job.order
+   if sent and sent.count > 0 then
+      local ids: { [number]: boolean } = committed or {}
+      for _, unit in sent.units do
+         ids[unit.id] = true
+      end
+      committed = ids
+   end
    detachment.think(front, committed)
 end
 
-function think(turn: number)
-   local events = world.receive(c3.events(), turn % levels.stride == 0)
-   if not events then
-      return
+-- One part of the think. An error in it ends that part alone: a fault in the
+-- war must not leave the peasants without their orders.
+local function part(name: string, run: () -> ())
+   local ran, why = pcall(run)
+   if not ran then
+      c3.broken(name .. ": " .. tostring(why))
    end
-   if not catalog_ready then
-      world.prepare_catalog()
-      catalog_ready = true
-      -- A seat that takes over a running town without a saved state must
-      -- not sell its opening stock again.
-      local founding = turn <= levels.stride
-         and c3.own.objects({ limit = MATURE_WORKERS }).count < MATURE_WORKERS
-      if not founding and not state_loaded then
-         market.skip_opening()
-      end
-   end
-   local economy = world.observe(events)
-   if economy.result ~= Enums.PlayerResult.Playing then
-      return
-   end
-   units.sync(world.by_id)
+end
+
+local function look()
    intel.update()
    scars.observe()
+end
+
+local function shelter()
    workers.protect()
    claims.think()
-   sea.think()
-   opening.think()
-   if #world.soldiers == 0 and world.built(world.ROLE.center) == 0 then
-      -- A fresh settlement starts its first centre on its first turn.
-      plan.begin(world.stock)
-      build.think()
-      workers.think()
-      build.place()
-      return
-   end
+end
 
-   -- The war first: a think cut short has given the forces their orders.
+local function found()
+   -- A fresh settlement starts its first centre on its first turn.
+   plan.begin(world.stock)
+   build.think()
+end
+
+local function war()
    picture.think(if walls.closed then walls.inside else nil)
    sight.think()
    enemies.think()
@@ -135,9 +138,15 @@ function think(turn: number)
    forces.draw()
    sight.draw()
    metrics.think()
+end
 
+local function navy()
    fleet.think()
    ports.observe()
+end
+
+local function town()
+   build.insure()
    treasury.observe()
    build.survey()
    plan.begin(world.stock)
@@ -172,9 +181,58 @@ function think(turn: number)
    -- Towers take only what every other goal left this think.
    towers.think()
    lines.settle()
-   workers.think()
-   market.think()
-   build.place()
+end
+
+function think(turn: number)
+   local events = world.receive(c3.events(), turn % levels.stride == 0)
+   if not events then
+      return
+   end
+   if not catalog_ready then
+      world.prepare_catalog()
+      catalog_ready = true
+      -- A seat that takes over a running town without a saved state must
+      -- not sell its opening stock again.
+      local founding = turn <= levels.stride
+         and c3.own.objects({ limit = MATURE_WORKERS }).count < MATURE_WORKERS
+      if not founding and not state_loaded then
+         market.skip_opening()
+      end
+   end
+   local economy = world.observe(events)
+   if economy.result ~= Enums.PlayerResult.Playing then
+      return
+   end
+   units.sync(world.by_id)
+   part("wishes", function()
+      wishes.observe(events)
+   end)
+   part("look", look)
+   part("shelter", shelter)
+   part("sea", sea.think)
+   part("opening", opening.think)
+   if
+      world.built(world.ROLE.center) == 0
+      and #world.unfinished(world.ROLE.center) == 0
+      and (settled or world.seconds > FOUNDING_SECONDS)
+   then
+      part("refounding", build.refound)
+   end
+   if #world.soldiers == 0 and world.built(world.ROLE.center) == 0 then
+      part("founding", found)
+      part("workers", workers.think)
+      part("building", build.place)
+      return
+   end
+
+   settled = settled or world.built(world.ROLE.center) > 0
+   -- The war first: a think cut short has given the forces their orders.
+   part("war", war)
+   part("fleet", navy)
+   part("town", town)
+   part("workers", workers.think)
+   part("market", market.think)
+   part("building", build.place)
 end
 
 type Saved = {
@@ -184,6 +242,7 @@ type Saved = {
    posture: posture.Saved?,
    memory: memory.Saved?,
    head: head.Saved?,
+   wishes: wishes.Saved?,
    claims: claims.Saved?,
    posts: posts.Saved?,
    opening: opening.Saved?,
@@ -203,6 +262,7 @@ function save(): Saved
       posture = posture.save(),
       memory = memory.save(),
       head = head.save(),
+      wishes = wishes.save(),
       claims = claims.save(),
       posts = posts.save(),
       opening = opening.save(),
@@ -240,6 +300,7 @@ function load(state: Saved)
    if state.head then
       head.load(state.head)
    end
+   wishes.load(state.wishes)
    if state.claims then
       claims.load(state.claims)
    end

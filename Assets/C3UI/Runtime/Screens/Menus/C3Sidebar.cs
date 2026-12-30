@@ -9,11 +9,11 @@ using UnityEngine.UIElements;
 namespace C3UI.Screens.Menu
 {
     /// <summary>
-    /// A menu screen's navigation: a full-height column at the screen's left
+    /// A menu screen's navigation: a full-height column at the screen's right
     /// edge with the remake mark just above the logo, the screen's own buttons
-    /// under them, and the build line in the bottom-right corner. Its
+    /// under them, and the build line in the bottom-left corner. Its
     /// children go under the logo. The workspace, if any, takes the room to
-    /// the right.
+    /// the left.
     /// </summary>
     [UxmlElement]
     public partial class C3Sidebar : VisualElement
@@ -36,8 +36,8 @@ namespace C3UI.Screens.Menu
             column = this.Q("sidebar-column");
             column.AddToClassList(C3UiScale.WindowClass);
             content = this.Q("sidebar-content");
-            // Centring swaps the logo and the mark for larger ones after Fit
-            // has measured the old: the centred cap refits once they are laid out.
+            // Standing alone swaps the logo and the mark for larger ones after Fit
+            // has measured the old: the lone column's cap refits once they are laid out.
             C3UiScale.KeepFitted(this, Fit, this, this.Q("logo"), this.Q("remake-mark"));
         }
 
@@ -47,7 +47,7 @@ namespace C3UI.Screens.Menu
         public VisualElement Column => column;
 
         /// <summary>
-        /// Centres the column on the screen, with the main menu's larger logo,
+        /// The column stands alone, with the main menu's larger logo,
         /// at the menu's scale (<see cref="C3UiScale.MenuMultiplier"/>).
         /// </summary>
         public bool Centered
@@ -104,13 +104,14 @@ namespace C3UI.Screens.Menu
             column.style.scale = new Scale(new Vector2(scale, scale));
             this.Q("build-line").style.scale = new Scale(new Vector2(scale, scale));
 
-            // The window stands right of the column, centred in the room up to
+            // The window stands left of the column, centred in the room from
             // the screen spacing, no wider than the design and as high as a
             // room's design height.
             Vector2 frame = -C3Modal.GetUsefulBounds(Vector2.zero).size;
-            float left = DesignWidth + (float)C3Space.Panel;
-            float room = canvas.x - left - (float)C3Space.Screen;
-            float width = Mathf.Min(room, 1920 - left - (float)C3Space.Screen);
+            float taken = DesignWidth + (float)C3Space.Panel;
+            float left = (float)C3Space.Screen;
+            float room = canvas.x - taken - left;
+            float width = Mathf.Min(room, 1920 - taken - left);
             if (windowWidth is { } fitted) width = Mathf.Min(width, fitted - frame.x);
             float height = 1040 - frame.y;
             if (workspace != null)

@@ -88,8 +88,7 @@ namespace C3Gameplay
 
         private void ProcessExits(C3SimulationClock clock)
         {
-            using NativeArray<Entity> mineEntities = mines.ToEntityArray(
-                Allocator.Temp);
+            using NativeList<Entity> mineEntities = MinesWithWork(exits: true);
             foreach (Entity mine in mineEntities)
             {
                 C3MineRuntime runtime = EntityManager.GetComponentData<

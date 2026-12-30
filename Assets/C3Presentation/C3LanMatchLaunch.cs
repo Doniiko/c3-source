@@ -60,6 +60,10 @@ namespace C3Presentation
                 : C3ServerProcessStartInfo.ForContinue(options, gameRoot,
                     savePath ?? throw new ArgumentException("A room continuing a save needs its file.", nameof(savePath)),
                     start.Roster, saveTick, start.Rules);
+            // A room's match starts a server of its own: the one the menu keeps
+            // ready would hold memory beside it all match long. The menu
+            // boots another.
+            host.Standby.Release();
             C3ServerProcess process = C3ServerProcess.Start(server);
             try
             {
@@ -238,6 +242,7 @@ namespace C3Presentation
             bool defersLoadedReport,
             CancellationToken cancellationToken)
         {
+            ReleaseStandby(session);
             return await session.Match.LaunchAsync(
                 new RemoteClientLaunch(source, matchServer, start.Credential,
                     input => C3PresentationAttachment.PrepareAsync(session.Process, source, input))
@@ -246,6 +251,10 @@ namespace C3Presentation
                 },
                 cancellationToken);
         }
+
+        // The match runs on another machine: the server the menu keeps ready
+        // here would hold its memory for nothing. The menu boots another.
+        private static void ReleaseStandby(C3Session session) => session.Process.Standby.Release();
 
         // Joins over a pre-join connection: a remembered
         // match's, which showed its status, or a started room's, which
@@ -259,6 +268,7 @@ namespace C3Presentation
             CancellationToken cancellationToken,
             IC3MatchReportTarget? reports = null)
         {
+            ReleaseStandby(session);
             return await session.Match.LaunchAsync(
                 new RemoteClientLaunch(source, preJoined, credential,
                     input => C3PresentationAttachment.PrepareAsync(session.Process, source, input))

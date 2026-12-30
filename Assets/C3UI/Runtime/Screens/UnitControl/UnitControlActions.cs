@@ -16,7 +16,8 @@ namespace C3UI.Screens.UnitControl
         CancelGuard, HoldPosition, ReleasePosition, EnableAttack, DisableAttack,
         FormationShape, FormationSize, FillSquad, DisbandSquad, CreateSquad, SetFormation,
         Market, MarketAccept, Research, Produce, OpenGate, CloseGate,
-        UnloadMine, ReleaseMineWorkers, UnloadFerry, UnloadPassengers, Build
+        UnloadMine, ReleaseMineWorkers, UnloadFerry, UnloadPassengers, Build,
+        SelectIdleProducer
     }
 
     public readonly struct UnitControlCommand

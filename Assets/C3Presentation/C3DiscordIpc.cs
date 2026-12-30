@@ -120,7 +120,8 @@ namespace C3Presentation
                 pipe.Connect(50);
                 return pipe;
             }
-            catch (Exception exception) when (exception is TimeoutException or IOException)
+            // Access denied: Discord runs as administrator and the game does not.
+            catch (Exception exception) when (exception is TimeoutException or IOException or UnauthorizedAccessException)
             {
                 pipe.Dispose();
                 return null;

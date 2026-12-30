@@ -96,6 +96,19 @@ namespace C3Gameplay
             return slot;
         }
 
+        // The entity's entry in a cell, in its place.
+        public void Replace(int2 cell, C3UnitSpatialTarget target)
+        {
+            if (!Indices.TryGetValue(cell, out int index)) return;
+            UnsafeList<C3UnitSpatialTarget> list = Lists[index];
+            for (int slot = 0; slot < list.Length; slot++)
+            {
+                if (list[slot].Entity != target.Entity) continue;
+                list[slot] = target;
+                return;
+            }
+        }
+
         public UnsafeList<C3UnitSpatialTarget> RemoveAt(int2 cell, int slot)
         {
             int index = Indices[cell];
@@ -461,6 +474,9 @@ namespace C3Gameplay
                 {
                     CountOwner(new int2(column, row), current.OwnerBit, -1);
                     CountOwner(new int2(column, row), next.OwnerBit, 1);
+                    var target = new C3UnitSpatialTarget(next.Entity, minimum, next.OwnerBit);
+                    targetCells.Replace(new int2(column, row), target);
+                    if (current.IsHull) hullCells.Replace(new int2(column, row), target);
                 }
             entries[next.Entity] = next.WithTargetSlot(current.TargetSlot);
         }
@@ -484,7 +500,7 @@ namespace C3Gameplay
         {
             int2 minimum = C3UnitSpatialTarget.First(entry.Range);
             int2 maximum = C3UnitSpatialTarget.Last(entry.Range);
-            var target = new C3UnitSpatialTarget(entry.Entity, minimum);
+            var target = new C3UnitSpatialTarget(entry.Entity, minimum, entry.OwnerBit);
             if (entry.IsHull)
                 for (int row = minimum.y; row <= maximum.y; row++)
                     for (int column = minimum.x; column <= maximum.x; column++)

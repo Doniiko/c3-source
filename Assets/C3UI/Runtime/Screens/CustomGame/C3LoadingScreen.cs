@@ -79,7 +79,6 @@ namespace C3UI.Screens.CustomGame
         // The session whose loading screens count this one while it is on a panel.
         private C3SessionUi? attachedTo;
         private readonly C3Image artwork;
-        private readonly VisualElement vignette;
         private readonly VisualElement shade;
         private readonly VisualElement layout;
         private readonly VisualElement match;
@@ -119,8 +118,9 @@ namespace C3UI.Screens.CustomGame
                 ?? throw new InvalidOperationException("C3LoadingScreen.uxml is missing.");
             template.CloneTree(this);
             artwork = this.Q<C3Image>("artwork");
-            artwork.Source = "hud-material://progressbar" + UnityEngine.Random.Range(1, 9);
-            vignette = this.Q("vignette");
+            artwork.Source = C3Backgrounds.Random();
+            artwork.BackgroundSize = C3BackgroundSize.Cover;
+            artwork.BackgroundPosition = new Vector2(.5f, .5f);
             shade = this.Q("shade");
             layout = this.Q("layout");
             match = this.Q("match");
@@ -150,12 +150,7 @@ namespace C3UI.Screens.CustomGame
                 uiScale = C3UiScale.Of(this);
                 if (uiScale != null) uiScale.Changed += Arrange;
                 load.PhaseFinished += Reach;
-                // The art darkens towards its edges and under the panels.
-                vignette.style.backgroundImage = Gradient(64, 64, (u, v) =>
-                {
-                    float distance = new Vector2(u - .5f, v - .5f).magnitude * 2;
-                    return distance < .6f ? .25f * distance / .6f : Mathf.Lerp(.25f, .85f, (distance - .6f) / .4f);
-                });
+                // The art darkens towards the progress bar's text.
                 shade.style.backgroundImage = Gradient(1, 64, (_, v) => .8f * (1 - v));
             });
             RegisterCallback<DetachFromPanelEvent>(_ =>
@@ -166,11 +161,8 @@ namespace C3UI.Screens.CustomGame
                 if (uiScale != null) uiScale.Changed -= Arrange;
                 uiScale = null;
                 load.PhaseFinished -= Reach;
-                foreach (VisualElement layer in new[] { vignette, shade })
-                {
-                    C3GeneratedObject.Destroy(layer.style.backgroundImage.value.texture);
-                    layer.style.backgroundImage = StyleKeyword.None;
-                }
+                C3GeneratedObject.Destroy(shade.style.backgroundImage.value.texture);
+                shade.style.backgroundImage = StyleKeyword.None;
                 foreach (VisualElement content in minimap.Children())
                     (content as IDisposable)?.Dispose();
             });
@@ -392,12 +384,8 @@ namespace C3UI.Screens.CustomGame
 
         private void Arrange()
         {
-            float height = contentRect.height;
-            // The original's progress bar size, scaled together above 1080p.
-            float scale = Mathf.Max(1, Mathf.Min(contentRect.width / 1920, height / 1080));
-            float referenceHeight = height / scale;
-            artwork.style.width = (referenceHeight < 850 ? 1440 : referenceHeight < 950 ? 1687 : 1920) * scale;
-            artwork.style.height = (referenceHeight < 850 ? 768 : referenceHeight < 950 ? 900 : 1024) * scale;
+            artwork.style.width = contentRect.width;
+            artwork.style.height = contentRect.height;
             C3UiScale.Of(this)?.FitDesign(layout, contentRect.size, DesignSize, new Rect(Vector2.zero, DesignSize));
         }
 

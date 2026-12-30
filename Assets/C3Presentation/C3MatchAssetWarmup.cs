@@ -36,7 +36,7 @@ namespace C3Presentation
             var resolver = new C3ObjectVisualResolver(objects);
             // As the generated world declares them (C3GeneratedWorldSource).
             IReadOnlyList<WorldParticipant> participants = C3MercenaryPlayer.With(catalogs.Rules, countries.Select((country, index) =>
-                new WorldParticipant(new PlayerSlotId(checked((uint)index + 1)), $"player{index}",
+                new WorldParticipant(C3MatchSetup.SlotOf(index), $"player{index}",
                     country.CountrySid, checked((byte)country.Team), checked((byte)country.Color))).ToArray());
             C3MatchVisualPlan plan = await Task.Run(() =>
                 C3MatchVisualPlan.Build(catalogs, ContentIds(catalogs), participants, resolver, cheats), cancellationToken);
@@ -47,7 +47,7 @@ namespace C3Presentation
             string set = C3SharedObjectResources.SetKey(participants.Select(participant => participant.CountrySid),
                 objectSeason);
             C3ObjectRenderResources shared = await process.ObjectResources.AcquireAsync(
-                process, gameRoot, set, budget, cancellationToken);
+                process, gameRoot, set, budget, cancellationToken, countries: countries.Count);
             try
             {
                 await C3MapObjectBuilder.PrepareAsync(process, Matrix4x4.identity, gameRoot, "warm-up", plan.Records,

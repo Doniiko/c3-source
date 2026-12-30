@@ -36,6 +36,7 @@ namespace C3Runtime
         private static void Create()
         {
             End();
+            if (!Application.isEditor) C3LogGuard.Install();
             // A match file's report runs alone, without a process root.
             if (!Application.isEditor && C3MatchReports.Requested(System.Environment.GetCommandLineArgs())) return;
             C3GameInstallation.CaptureBuild();

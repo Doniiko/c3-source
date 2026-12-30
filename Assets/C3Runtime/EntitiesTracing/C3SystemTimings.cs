@@ -232,6 +232,14 @@ namespace C3Runtime
             .Where(timing => !timing.Group && timing.Last > 0).OrderByDescending(timing => timing.Last)
             .Take(count).Select(timing => FormattableString.Invariant($"{timing.Name}={timing.Last:F3}")));
 
+        // What made the last tick long: the systems that took the most over
+        // their mean of the window, as "name=ms(+over)".
+        public string LastExcess(int count) => string.Join(", ", timings.Values
+            .Where(timing => !timing.Group && timing.Last > 0)
+            .Select(timing => (timing.Name, timing.Last, Over: timing.Last - timing.Telemetry.Mean))
+            .OrderByDescending(timing => timing.Over)
+            .Take(count).Select(timing => FormattableString.Invariant($"{timing.Name}={timing.Last:F1}(+{timing.Over:F1})")));
+
         public string Top(bool wholeMatch, int count) => string.Join(", ", timings.Values
             .Where(timing => !timing.Group && (wholeMatch ? timing.Match : timing.Telemetry).Count > 0)
             .OrderByDescending(timing => (wholeMatch ? timing.Match : timing.Telemetry).Percentile(.99))

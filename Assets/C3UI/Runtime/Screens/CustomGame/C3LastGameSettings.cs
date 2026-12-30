@@ -30,6 +30,31 @@ namespace C3UI.Screens.CustomGame
             [JsonProperty] public string? Team;
         }
 
+        // What a player's first room opens with: the original's rated 2v2
+        // (_map_ResetMapSettings with bRating, its map size from
+        // _misc_QuickPlayMake) with the house rules for games among
+        // friends. Rooms after it keep the last game's.
+        private static readonly Dictionary<string, string> FirstRoomMap = new()
+        {
+            ["season"] = "summer", ["shape"] = "land", ["relief"] = "highlands", ["mines"] = "medium", ["size"] = "tiny",
+            ["start-positions"] = C3MatchArgument.EnumName(C3StartPositions.AlliesNearby)
+        };
+        private static readonly Dictionary<string, string> FirstRoomRules = new()
+        {
+            ["resources"] = "five-thousand", ["peace-time"] = "minutes15", ["starting-units"] = "default",
+            ["capture"] = "no-peasants", ["capture-outcome"] = "no-kills", ["balloon"] = "with",
+            ["resource-transfers"] = "everyone",
+            ["spectators"] = "open", ["spectator-delay"] = "none", ["spectator-view"] = "on"
+        };
+        private const string GameSpeedKey = "game-speed";
+        private const string RoomStarted = "started", NoRoomYet = "none";
+
+        // Whether the player has started no room yet. One whose matches are
+        // older than the mark counts as having started one.
+        internal static bool FirstRoom(C3Process process) => process.LastGame.Read(C3LastGame.Rooms) is { } rooms
+            ? rooms == NoRoomYet
+            : process.LastGame.Read(C3LastGame.Map) == null && process.LastGame.Read(C3LastGame.Match) == null;
+
         // The map's fields by id, or null when none are kept.
         internal static Dictionary<string, string>? Map(C3Process process)
         {
@@ -107,9 +132,11 @@ namespace C3UI.Screens.CustomGame
 
         // A started match's map and rules become the last game's, each with
         // the saved preset its panel held unchanged, or null.
+        // room: a room started it, not Custom Game.
         internal static void Save(C3Process process, C3LobbyMap map, C3MatchRules rules, string? mapPreset = null,
-            string? rulesPreset = null)
+            string? rulesPreset = null, bool room = false)
         {
+            if (FirstRoom(process)) process.LastGame.Write(C3LastGame.Rooms, room ? RoomStarted : NoRoomYet);
             process.LastGame.Write(C3LastGame.Map, JsonConvert.SerializeObject(Merged(Map(process), map)), mapPreset);
             process.LastGame.Write(C3LastGame.Match, JsonConvert.SerializeObject(rules.ToMap()), rulesPreset);
         }
@@ -119,12 +146,14 @@ namespace C3UI.Screens.CustomGame
         internal static string? Preset(C3Process process, C3PresetKind kind) =>
             process.LastGame.Preset(kind == C3PresetKind.Map ? C3LastGame.Map : C3LastGame.Match);
 
-        // The player's Settings game speed when the presets offer it, else the
+        // The speed a new game opens with: the player's Settings game speed,
+        // else the last game's, whichever the presets offer first, else the
         // presets' default.
-        internal static string DefaultGameSpeed(C3Process process, C3MatchPresets presets)
+        internal static string DefaultGameSpeed(C3Process process, C3MatchPresets presets,
+            IReadOnlyDictionary<string, string>? saved)
         {
-            string preferred = process.Settings.Current.GameSpeed ?? string.Empty;
-            if (preferred.Length > 0 && presets.Speeds.Find(preferred) is { } chosen) return chosen.Id;
+            foreach (string? preferred in new[] { process.Settings.Current.GameSpeed, saved?.GetValueOrDefault(GameSpeedKey) })
+                if (!string.IsNullOrEmpty(preferred) && presets.Speeds.Find(preferred) is { } chosen) return chosen.Id;
             return presets.Speeds.Find(string.Empty)?.Id ?? string.Empty;
         }
 
@@ -156,15 +185,22 @@ namespace C3UI.Screens.CustomGame
         }
 
         // The last game's rules with the addons the panel is using and
-        // the Settings game speed, with every preset named.
-        internal static C3MatchRules RestoreRules(C3Process process, C3MatchPresets? presets, IReadOnlyList<string> addons)
+        // the speed a new game opens with, with every preset named.
+        internal static C3MatchRules RestoreRules(C3Process process, C3MatchPresets? presets, IReadOnlyList<string> addons) =>
+            RestoreRules(process, Rules(process), presets, addons);
+
+        private static C3MatchRules RestoreRules(C3Process process, IReadOnlyDictionary<string, string>? saved,
+            C3MatchPresets? presets, IReadOnlyList<string> addons)
         {
-            C3MatchRules rules = C3MatchRules.FromMap(Rules(process) ?? new Dictionary<string, string>()).WithAddons(addons);
-            return presets == null ? rules.WithGameSpeed(process.Settings.Current.GameSpeed ?? string.Empty)
-                : presets.Complete(rules.WithGameSpeed(DefaultGameSpeed(process, presets)));
+            C3MatchRules rules = C3MatchRules.FromMap(saved ?? new Dictionary<string, string>()).WithAddons(addons);
+            if (presets != null) return presets.Complete(rules.WithGameSpeed(DefaultGameSpeed(process, presets, saved)));
+            string? speed = process.Settings.Current.GameSpeed;
+            return string.IsNullOrEmpty(speed) ? rules : rules.WithGameSpeed(speed);
         }
 
-        // A new room takes its saved settings under the host's addon configuration.
+        // A new room takes its saved settings, the first one the first
+        // room's, under the host's addon configuration. Every new room lets
+        // all its players download the match, whatever the last one held.
         internal static (C3LobbyMap Map, C3MatchRules Rules) Saved(C3Process process, C3LobbyMap map, int players,
             bool fitMap = true)
         {
@@ -172,9 +208,12 @@ namespace C3UI.Screens.CustomGame
             C3MatchPresets? presets = fitMap
                 ? C3WorldCatalogLoader.LocalPresetsAsync(process.Install, process.Settings.Current).GetAwaiter().GetResult()
                 : null;
-            C3LobbyMap restored = RestoreMap(process, map, players);
+            bool first = FirstRoom(process);
+            C3LobbyMap restored = RestoreMap(first ? FirstRoomMap : Map(process), map, players);
             return (presets != null ? FitMap(presets, restored) : restored,
-                RestoreRules(process, presets, C3WorldCatalogLoader.LocalRules(process.Install.Addons, process.Settings.Current).Addons));
+                RestoreRules(process, first ? FirstRoomRules : Rules(process), presets,
+                    C3WorldCatalogLoader.LocalRules(process.Install.Addons, process.Settings.Current).Addons)
+                    .WithDownloads(C3DownloadRule.Anytime));
         }
 
         internal static void ApplyChoice(C3UI.Controls.C3Select control, string? choice)

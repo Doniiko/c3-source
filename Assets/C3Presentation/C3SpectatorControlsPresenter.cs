@@ -393,8 +393,10 @@ namespace C3Presentation
             if (replay is { IsLiveSpectator: true, StreamFailure: { } lost } && !streamLost)
             {
                 streamLost = true;
+                if (replay.StreamRejection is { } rejection)
+                    lost = text.Key(C3SpectatorRejection.Key(rejection), C3SpectatorRejection.Describe(rejection));
                 view.ShowProgress(text.Key("ui.spectator.stream_lost", "The connection to the match is gone: %reason%")
-                    .Replace("%reason%", lost));
+                    .Replace("%reason%", text.Refusal(lost)));
                 Window!.Timeline.SetEnabled(false);
                 Window.Back.SetEnabled(false);
                 Window.Forward.SetEnabled(false);

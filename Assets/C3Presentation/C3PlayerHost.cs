@@ -249,7 +249,9 @@ namespace C3Presentation
             }
 
             shutdown?.Cancel();
-            return false;
+            // A teardown with nothing to wait for has run inside Cancel, where
+            // its own Quit is lost to the quit under way: let this one through.
+            return teardownComplete;
         }
 
         private void DomainUnload(object sender, EventArgs eventArgs)

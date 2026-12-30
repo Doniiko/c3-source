@@ -24,6 +24,7 @@ namespace C3Rendering
 
         private readonly C3Settings settings;
         private readonly C3DisplayDensity density = new();
+        private readonly C3AdaptiveResolution adaptive = new();
         private bool initialized;
         private ComputeBuffer? emptySurfaceWaterFields;
         private bool pipelinesResolved;
@@ -49,6 +50,58 @@ namespace C3Rendering
         public C3GraphicsSettings(C3Settings settings) => this.settings = settings;
 
         public C3Settings Settings => settings;
+
+        // How far the adaptive resolution goes: this share of the screen's own
+        // pixels, or of the settings' scale where that is lower, and never
+        // under the lowest scale the settings offer.
+        private const float LowestAdaptedShare = 0.8f;
+        private const float LowestWorldScale = 0.5f;
+
+        // The adaptive resolution changed the scale the world renders at.
+        internal event System.Action? ScaleChanged;
+
+        // One frame of an active match and the GPU time read with it, 0 where
+        // none came. A match slower than 60 frames a second, or than its own
+        // lower limit, is what the adaptive resolution works against.
+        internal void Adapt(double now, double milliseconds, double gpuMilliseconds)
+        {
+            C3SettingsValues values = settings.Current;
+            if (!values.AdaptiveResolution || videoCaptures > 0)
+            {
+                EndAdapting();
+                return;
+            }
+            double target = 1000d / (values.FrameRateLimit == C3FrameRateLimit.Fps30 ? 30 : 60);
+            float scale = WorldScale(values);
+            float lowest = Mathf.Max(LowestAdaptedShare / Mathf.Max(scale, 1f), LowestWorldScale / scale);
+            if (!adaptive.Frame(now, milliseconds, gpuMilliseconds, target, lowest)) return;
+            Debug.Log(System.FormattableString.Invariant(
+                $"C3 adaptive resolution: scale={adaptive.Scale:F1} frame={adaptive.FrameMilliseconds:F1}ms gpu={adaptive.GpuMilliseconds:F1}ms"));
+            ApplyAdaptedScale(values);
+        }
+
+        // Frames the match does not account for came between.
+        internal void SkipAdapting() => adaptive.Skip();
+
+        // The match is over or takes no part: the settings' own scale again.
+        internal void EndAdapting()
+        {
+            bool lowered = adaptive.Scale < 1f;
+            adaptive.Reset();
+            if (lowered) ApplyAdaptedScale(settings.Current);
+        }
+
+        private void ApplyAdaptedScale(C3SettingsValues values)
+        {
+            float scale = videoCaptures > 0 ? 1f : AppliedScale(values);
+            foreach (UniversalRenderPipelineAsset pipeline in Pipelines) ApplyPipelineScale(pipeline, values, scale);
+            UseFsrPipeline(videoCaptures == 0 && UsesFsr(values));
+            ScaleChanged?.Invoke();
+        }
+
+        // The scale the world renders at now: the settings' and the
+        // adaptive resolution's share of it.
+        private float AppliedScale(C3SettingsValues values) => WorldScale(values) * adaptive.Scale;
 
         // Cameras and offscreen captures share the frame's mesh submissions.
         internal int EditorOutlineFrame { get; set; } = -1;
@@ -155,6 +208,8 @@ namespace C3Rendering
         internal bool ScreenSpaceAmbientOcclusionEnabled =>
             settings.Current.ScreenSpaceAmbientOcclusion;
 
+        internal float ImageBrightness => settings.Current.ImageBrightness;
+
         internal bool FastApproximateAntiAliasingEnabled =>
             settings.Current.FastApproximateAntiAliasing;
 
@@ -216,10 +271,10 @@ namespace C3Rendering
         internal void ApplyCurrent()
         {
             C3SettingsValues values = settings.Current;
-            float scale = videoCaptures > 0 ? 1f : WorldScale(values);
+            float scale = videoCaptures > 0 ? 1f : AppliedScale(values);
             foreach (UniversalRenderPipelineAsset pipeline in Pipelines)
                 ApplyPipelineScale(pipeline, values, scale);
-            UseFsrPipeline(videoCaptures == 0 && UsesFsr(values, density.PanelRatio));
+            UseFsrPipeline(videoCaptures == 0 && UsesFsr(values));
             C3TextureSampling sampling = TextureSampling(values.TextureFiltering);
             QualitySettings.anisotropicFiltering = sampling.AnisoLevel > 1
                 ? AnisotropicFiltering.Enable
@@ -248,6 +303,7 @@ namespace C3Rendering
         internal void BeginVideoCapture()
         {
             if (++videoCaptures != 1) return;
+            EndAdapting();
             ResolvePipelines();
             C3SettingsValues values = settings.Current;
             videoDisplay = (WorldScale(values), values.Upscaler, QualitySettings.renderPipeline,
@@ -306,10 +362,8 @@ namespace C3Rendering
 
         // FSR also sharpens at native resolution. Bypass it there so the
         // default image stays unchanged, and above it for supersampling.
-        internal static bool UsesFsr(C3SettingsValues settings, float panelRatio) =>
-            WorldScale(settings, panelRatio) < 1f && settings.Upscaler == C3Upscaler.Fsr && FSRUtils.IsSupported();
-
-        internal bool UsesFsr(C3SettingsValues values) => UsesFsr(values, density.PanelRatio);
+        internal bool UsesFsr(C3SettingsValues values) =>
+            AppliedScale(values) < 1f && values.Upscaler == C3Upscaler.Fsr && FSRUtils.IsSupported();
 
         private static C3TextureSampling TextureSampling(
             C3TextureFiltering filtering)

@@ -21,22 +21,25 @@ export type Slot = { ids: { number }, to: Point, arm: string, key: number }
 
 local layout = {}
 
--- The width a squad's front takes for each man, the gap between two
--- squads, the widest a row may be before the next row forms behind it and
--- how far behind one row the next stands; how far behind the line the
--- shot, the loose foot and the guns stand, and how far beyond the line's
--- end the horse waits.
-local WIDTH_A_MAN = 0.7
-local LEAST_WIDTH = 7
-local GAP = 1
-local ROW_WIDTH = 60
-local ROW_DEPTH = 10
-local SHOT_BACK = 9
-local GUNS_BACK = 8
-local WING_GAP = 8
+-- A squad's front grows with the root of its men, for a larger one has more
+-- ranks: 15 take 9 of width and 1 of depth, 36 take 11 and 1.5, 120 take 18
+-- and 2.5 (measured). The gap between two squads, the widest a row may be
+-- before the next row forms behind it and how far behind one row the next
+-- stands; how far behind the line the shot, the loose foot and the guns
+-- stand, and how far beyond the line's end the horse waits. The squads stand
+-- close, one crowd to the eye: given 26 by 10 for 36 men the army was
+-- islands with more grass between them than soldiers.
+local WIDTH_A_ROOT = 1.75
+local LEAST_WIDTH = 9
+local GAP = 1.5
+local ROW_WIDTH = 36
+local ROW_DEPTH = 4
+local SHOT_BACK = 4
+local GUNS_BACK = 6
+local WING_GAP = 4
 
 local function width(part: Part): number
-   return math.max(LEAST_WIDTH, part.size * WIDTH_A_MAN)
+   return math.max(LEAST_WIDTH, math.sqrt(part.size) * WIDTH_A_ROOT)
 end
 
 -- Lays one row of parts across the facing, the first in the middle and the
@@ -182,6 +185,15 @@ function layout.slots(parts: { Part }, anchor: Point, facing: Point): { Slot }
       end
    end
    return slots
+end
+
+-- How deep a force of these parts stands behind its anchor.
+function layout.depth(parts: { Part }): number
+   local least = 0
+   for _, slot in layout.slots(parts, { x = 0, z = 0 }, { x = 0, z = 1 }) do
+      least = math.min(least, slot.to.z)
+   end
+   return -least
 end
 
 -- A unit vector from one point towards another, or the fallback.

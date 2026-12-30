@@ -26,6 +26,21 @@ namespace C3Runtime
         public string Version { get; }
         public bool SameMajor { get; }
 
+        // Whether the id and the version may name a folder. Both come from a
+        // room's host or a file: a path in either would lead out of the
+        // downloads, to any folder of the player's.
+        internal bool Named
+        {
+            get
+            {
+                if (!C3AddonManifest.IsId(Id) || Id == C3LegacyAddons.FolderPrefix || !C3Version.TryParse(Version, out _) ||
+                    Version.Contains("..") || Version.EndsWith(".", StringComparison.Ordinal)) return false;
+                foreach (char character in Version)
+                    if (!(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '-' or '+')) return false;
+                return true;
+            }
+        }
+
         // Whether a version meets the need.
         public bool Fits(C3Version version) => C3Version.TryParse(Version, out C3Version needed) &&
             (SameMajor ? version.Major == needed.Major && version.CompareTo(needed) >= 0 : version.Equals(needed));
@@ -52,7 +67,7 @@ namespace C3Runtime
         // asked: downloads are no installed addons.
         public static C3Addon? Downloaded(C3GameInstallation install, C3AddonNeed need)
         {
-            if (!Directory.Exists(install.DownloadedDirectory)) return null;
+            if (!need.Named || !Directory.Exists(install.DownloadedDirectory)) return null;
             string exact = Folder(need);
             // A legacy addon's folder is its id's alone; ours carry the version.
             IEnumerable<string> folders = need.SameMajor && exact == need.Id + "-" + need.Version
@@ -117,6 +132,7 @@ namespace C3Runtime
         // version is replaced; the player's own folders are never touched.
         public static void Install(C3GameInstallation install, string zip, C3AddonNeed need, long maximumBytes)
         {
+            if (!need.Named) throw new InvalidDataException("The room names an addon no addon can be called.");
             string staging = Path.Combine(install.DownloadedDirectory, ".incoming-" + Guid.NewGuid().ToString("N"));
             string folder = Folder(need);
             string unpacked = Path.Combine(staging, folder);
@@ -140,15 +156,17 @@ namespace C3Runtime
             install.ReloadAddons();
         }
 
+        private const int MaximumEntries = 100_000;
+
         // Every entry must land inside the folder, and the whole within the bound.
         private static void Extract(string zip, string folder, long maximumBytes)
         {
             using var archive = new ZipArchive(File.OpenRead(zip), ZipArchiveMode.Read);
+            if (archive.Entries.Count > MaximumEntries) throw new InvalidDataException("The addon received holds too many files.");
+            byte[] buffer = new byte[128 * 1024];
             long total = 0;
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
-                total += entry.Length;
-                if (total > maximumBytes) throw new InvalidDataException("The addon received is too large.");
                 // An entry is a file or a folder below the addon's folder, never
                 // the folder itself, which only it would contain.
                 string name = C3FileResolver.Normalise(entry.FullName);
@@ -164,7 +182,12 @@ namespace C3Runtime
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 using Stream from = entry.Open();
                 using FileStream into = File.Create(path);
-                from.CopyTo(into);
+                // What comes out counts: the size the archive names may be a lie.
+                for (int read; (read = from.Read(buffer, 0, buffer.Length)) != 0;)
+                {
+                    if ((total += read) > maximumBytes) throw new InvalidDataException("The addon received is too large.");
+                    into.Write(buffer, 0, read);
+                }
             }
         }
     }

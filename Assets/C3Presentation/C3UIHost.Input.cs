@@ -277,7 +277,7 @@ namespace C3Presentation
             if (session.Flow.Transitioning || gameMenu != null || SettingsOpen || disconnected != null ||
                 MatchClient() is not { } client ||
                 MatchHud()?.IsKeyboardInputBlocked == true) return;
-            if (MatchPresets(client).NearestSpeed(client.Control.Speed) == 0 &&
+            if (MatchPresets(client).NearestSpeed(client.Control.ChosenSpeed) == 0 &&
                 (direction < 0 ? !client.Control.IsPaused : client.Control.IsPaused))
             {
                 TogglePause();
@@ -291,7 +291,7 @@ namespace C3Presentation
         // see it fixed.
         private C3MatchSpeedSetting? MatchSpeedSetting() => MatchClient() is { } client
             ? new C3MatchSpeedSetting(MatchPresets(client).Speeds.Rows,
-                () => MatchPresets(client).NearestSpeed(client.Control.Speed),
+                () => MatchPresets(client).NearestSpeed(client.Control.ChosenSpeed),
                 () => client.Players.MayControlMatch && client.Control.SpeedAdjustable,
                 preset => client.Control.RequestSpeed(MatchPresets(client).Speeds.Rows[preset].Speed),
                 () => !client.Players.MayControlMatch ? "@ui.match.speed_not_host"

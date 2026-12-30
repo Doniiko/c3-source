@@ -85,24 +85,34 @@ namespace C3Runtime
             return host;
         }
 
+        private const int WaitingFramesPerSecond = 30;
+
         // A child its parent started before the match was chosen: it loads
         // the gameplay data, then runs as a child started with the command line its
         // parent sends (C3ServerProcess.Begin).
         private async Task StandbyAsync(C3Process process)
         {
+            Task preload = Task.CompletedTask;
             try
             {
                 string root = process.Install.ResolveGameRoot(process.Config.Server.GameRoot);
-                _ = PreloadAsync(process, root);
+                preload = PreloadAsync(process, root);
             }
             catch (DirectoryNotFoundException)
             {
             }
 
+            // Once it has loaded it only waits: without a cap it would spin a
+            // core beside the player's game. The match loads uncapped again.
+            int frameRate = Application.targetFrameRate;
             IReadOnlyList<string>? arguments;
             try
             {
-                arguments = await Task.Run(C3ServerProcess.ReadStandbyArguments);
+                Task<IReadOnlyList<string>?> command = Task.Run(C3ServerProcess.ReadStandbyArguments);
+                await Task.WhenAny(preload, command);
+                if (!command.IsCompleted) Application.targetFrameRate = WaitingFramesPerSecond;
+                arguments = await command;
+                Application.targetFrameRate = frameRate;
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or FormatException)
             {

@@ -72,6 +72,8 @@ local sight = {
 local FOOT, HORSE, GUN = 10, 8, 10
 -- Seconds in which a remembered group's confidence halves, and the
 -- confidence under which it is forgotten.
+-- Enemies this much further off than the nearest are neighbours too.
+local NEIGHBOUR_ROOM = 1.25
 local HALF_LIFE = 90
 local FORGOTTEN = 0.1
 -- How near a target the enemy force round it is counted, how near an
@@ -281,6 +283,9 @@ local function update_threats()
       if not group.visible or group.landmass ~= land then
          continue
       end
+      if not world.at_door(group) then
+         continue
+      end
       local far = world.distance(group, home)
       if far > APPROACH + 60 or picture.home(group) then
          continue
@@ -308,6 +313,8 @@ local function update_threats()
    sight.threats = threats
 end
 
+local UNSEEN_WAR = 0.6
+local raised_most = 0
 function sight.think()
    update_groups()
    update_targets()
@@ -316,11 +323,28 @@ function sight.think()
    for _, gun in world.guns do
       sight.own += intel.force(gun)
    end
-   -- The enemy one seat faces: the strongest enemy, or the enemies' share
+   -- The enemy one seat faces: the strongest of the nearest enemies, for
+   -- those it fights and a stronger one across the map it does not, or the enemies' share
    -- of each of the seat's team over each hostile team, whichever is more.
    -- Against everyone's sum a seat among many never sees the odds to
    -- leave home.
    local total, strongest = 0, 0
+   -- Of several hostile teams each fights the others too, out of this
+   -- seat's sight: what it only reckons an enemy to have is taken down for
+   -- that, and is no more than the most it ever raised itself.
+   local foes = 0
+   for _, one in intel.enemies do
+      foes += if one.alive then 1 else 0
+   end
+   local many = foes > 1 and not world.revealed and not world.economy.peace
+   raised_most = math.max(raised_most, sight.own)
+   local alive = 0
+   local nearest = math.huge
+   for _, one in intel.enemies do
+      if one.alive and one.start then
+         nearest = math.min(nearest, world.distance(world.home, one.start))
+      end
+   end
    sight.unlocated = 0
    for _, one in intel.enemies do
       if one.alive then
@@ -331,12 +355,24 @@ function sight.think()
             sight.unlocated += 1
             estimate = math.max(estimate, sight.own * 0.8, FOOT)
          end
+         if many then
+            estimate = math.max(one.known, math.min(estimate * UNSEEN_WAR, raised_most))
+         end
+         alive += 1
          total += estimate
-         strongest = math.max(strongest, estimate)
+         if
+            one.start == nil
+            or world.distance(world.home, one.start) <= nearest * NEIGHBOUR_ROOM
+         then
+            strongest = math.max(strongest, estimate)
+         end
       end
    end
-   sight.enemy =
-      math.max(strongest, total / (math.max(1, world.hostile_teams) * (1 + world.ally_count)))
+   local sharing = math.max(1, world.hostile_teams) * (1 + world.ally_count)
+   if world.hostile_teams > 1 then
+      sharing = math.max(sharing, alive)
+   end
+   sight.enemy = math.max(strongest, total / sharing)
 end
 
 -- The allied armies' strength the team sees within a radius of a point,

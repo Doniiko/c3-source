@@ -92,6 +92,7 @@ namespace C3Presentation
             Screen.SpectateRequested += spectate => Report(state.SetSpectator(C3LobbyState.HostPlayer, spectate));
             Screen.NationRequested += (seat, nation) => Report(state.SetSeatNation(seat, nation));
             Screen.ColourRequested += (seat, colour) => Report(state.SetColour(seat, colour));
+            Screen.StrengthsRequested += () => room?.AskStrengths();
             Screen.TeamRequested += (seat, team) => Report(state.SetSeatTeam(seat, team));
             Screen.SeatRequested += (seat, kind, bot) => Report(state.SetSeat(seat, kind, bot));
             Screen.KickRequested += Lobby.Kick;
@@ -178,6 +179,25 @@ namespace C3Presentation
         {
             room?.Update();
             Lobby.Update();
+            if (room != null && room.HostAdvice != shownAdvice) ShowAdvice();
+            if (room?.Strengths is { } told && told != shownStrengths)
+            {
+                shownStrengths = told;
+                Screen.ShowStrengths(room.StrengthsFor(C3LobbyState.HostPlayer, C3LobbyState.HostPlayer,
+                    member => Lobby.PlayerOf(member.member)));
+            }
+        }
+
+        private C3CentralEvent? shownStrengths;
+
+        // Who should host, as the coordinator last told it.
+        private C3CentralEvent? shownAdvice;
+
+        private void ShowAdvice()
+        {
+            shownAdvice = room?.HostAdvice;
+            Screen.ShowHostAdvice(room?.HostAdviceFor(C3LobbyState.HostPlayer, C3LobbyState.HostPlayer,
+                member => Lobby.PlayerOf(member.member)));
         }
 
         // The room's common addons are its host's enabled ones:
@@ -326,6 +346,7 @@ namespace C3Presentation
             C3LobbySnapshot snapshot = state.Snapshot();
             Screen.Show(snapshot, C3LobbyState.HostPlayer, snapshot.StartBlock,
                 SavePreview(state.Save, Lobby.Terrain, Lobby.Preview(C3LobbyState.HostPlayer)), state.PresetFailure);
+            ShowAdvice();
             RoomChanged?.Invoke();
         }
 
@@ -464,7 +485,7 @@ namespace C3Presentation
 
                 // Kicked or replaced: the kept room said why (KeepFailed).
                 if (this.room is { IsClosed: true }) return;
-                Ended?.Invoke(text.Key("leDisconnect", "Your connection is lost") + $" ({reason})");
+                Ended?.Invoke(text.Key("leDisconnect", "Your connection is lost") + $" ({text.Refusal(reason)})");
             };
             client.Promoted += (host, handedOver) => Promoted?.Invoke(host, handedOver);
             room.StatusChanged += ShowHostAway;
@@ -473,7 +494,7 @@ namespace C3Presentation
                 if (this.room == null) return;
                 Ended?.Invoke(this.room.Removal != C3RoomRemoval.None
                     ? why
-                    : text.Key("leDisconnect", "Your connection is lost") + $" ({why})");
+                    : text.Key("leDisconnect", "Your connection is lost") + $" ({text.Refusal(why)})");
             };
             // A dropped coordinator socket: the room waits, calmly, until it is back.
             room.Closed += _ =>
@@ -511,6 +532,7 @@ namespace C3Presentation
 
         // What this joiner entered the room with, to enter it again.
         public string Password { get; } = string.Empty;
+        public string GameName => client.Room?.GameName ?? string.Empty;
 
         // The coordinator room it is; null for none.
         public string? RoomKey => room?.Key;
@@ -540,6 +562,12 @@ namespace C3Presentation
         {
             room?.Update();
             client.Update();
+            if (room != null && room.HostAdvice != shownAdvice && client.Room != null) ShowAdvice(client.Room);
+            if (room?.Strengths is { } told && told != shownStrengths && client.Room is { } lobby)
+            {
+                shownStrengths = told;
+                screen?.ShowStrengths(room.StrengthsFor(client.Player, HostOf(lobby), member => Named(lobby, member.nickname)));
+            }
             UpdateSending();
             if (started && Load is { } load && progress.Due(load, Time.realtimeSinceStartupAsDouble))
                 client.SendLoadProgress(progress.Reported);
@@ -590,6 +618,7 @@ namespace C3Presentation
             }
 
             C3AddonNeeds.Pin(process.Install, needs);
+            client.AddonsLoaded();
             // Their nations and names show now that they load here.
             if (screen != null && client.Room != null) Show(client.Room);
         }
@@ -687,6 +716,7 @@ namespace C3Presentation
                     if (shown.Controls) client.ControlColour(seat, colour);
                     else client.SetColour(colour);
                 };
+                screen.StrengthsRequested += () => this.room?.AskStrengths();
                 // A hosted room's controller changes the room through its server.
                 screen.TeamRequested += (seat, team) =>
                 {
@@ -848,7 +878,29 @@ namespace C3Presentation
             screen.SetRoomMatches(controls ? client.RoomMatches : Array.Empty<C3MatchListing>());
             screen.Show(room, client.Player, controls ? room.StartBlock : C3LobbyStartBlock.None,
                 C3HostRoom.SavePreview(room.Save, client.SaveTerrain, client.SavePreview));
+            ShowAdvice(room);
         }
+
+        // Who should host, as the coordinator last told it.
+        private C3CentralEvent? shownAdvice;
+
+        // Another joiner is known by its name only, so one of two namesakes is left out.
+        private void ShowAdvice(C3LobbySnapshot shown)
+        {
+            shownAdvice = room?.HostAdvice;
+            screen?.ShowHostAdvice(room?.HostAdviceFor(client.Player, HostOf(shown), member => Named(shown, member.nickname)));
+        }
+
+        private C3CentralEvent? shownStrengths;
+
+        private static int? Named(C3LobbySnapshot shown, string name)
+        {
+            var players = shown.Players.Where(player => player.Name == name).ToList();
+            return players.Count == 1 ? players[0].Id : null;
+        }
+
+        private static int HostOf(C3LobbySnapshot shown) =>
+            shown.Players.Where(player => player.IsHost).Select(player => player.Id).DefaultIfEmpty(C3LobbyState.HostPlayer).First();
 
         private string SendingStatus(double fraction) =>
             text.Key("ui.lobby.block.save_pending", "The server is still receiving the saved game.") +

@@ -944,6 +944,12 @@ function workers.available(): { Entity }
 end
 
 -- Free hands, then stone, wood and food gatherers, into the mines with room.
+-- Who is down a mine stays there: sent up as surplus and down again for what
+-- the next goal lacked, four at a time, a town moved three thousand of its
+-- miners in a match. They come up only from an enemy who is taking the mine
+-- and in a famine. A mine of what is lacking takes hands over the share of
+-- the others, up to so much more of the peasants.
+local LACKING_MORE = 0.1
 local function mine(free: { Entity }, working: { [C3ResourceKind]: { Entity } })
    -- The peasants walking to a mine, by the mine: its room is theirs.
    local walking: { [number]: number } = {}
@@ -968,6 +974,7 @@ local function mine(free: { Entity }, working: { [C3ResourceKind]: { Entity } })
    end
    -- Hands on the way to a mine still count among the peasants outside.
    local most = math.floor((#world.peasants + inside) * (opening.plan.miner_share + mining))
+   local extra = math.floor((#world.peasants + inside) * LACKING_MORE)
    local priority: { [number]: number } = {}
    for _, host in hosts do
       local fact = world.fact(host)
@@ -1010,10 +1017,8 @@ local function mine(free: { Entity }, working: { [C3ResourceKind]: { Entity } })
       local target = pit.capacity
       if rationing or (metal and not workers.digs(metal) and priority[host.id] == 0) then
          target = math.min(target, floor)
-      elseif miners > most + 3 and priority[host.id] == 0 then
-         target = math.max(floor, pit.occupants - (miners - most))
       end
-      if pit.occupants > target then
+      if world.economy.famine and pit.occupants > target then
          local amount = math.min(4, pit.occupants - target)
          miners -= amount
          released_at[host.id] = world.seconds
@@ -1024,11 +1029,12 @@ local function mine(free: { Entity }, working: { [C3ResourceKind]: { Entity } })
          }
          c3.report(
             "mine-rebalanced",
-            { mine = host.id, released = amount, reason = if rationing then "food" else "surplus" }
+            { mine = host.id, released = amount, reason = "famine" }
          )
          continue
       end
-      local room = math.min(target - assigned, math.max(first, most - miners))
+      local share = if priority[host.id] > 0 and not rationing then most + extra else most
+      local room = math.min(target - assigned, math.max(first, share - miners))
       if room > 0 then
          local crew: { number } = {}
          mine_by_shelter(host, crew, room)

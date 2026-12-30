@@ -33,7 +33,17 @@ namespace C3Presentation
         ResizeNwse,
         ResizeNesw,
         // A lone ferry's move order lands it.
-        Boarding
+        Boarding,
+        // The pointer at the screen's edge scrolls the map that way. A
+        // recording keeps kinds by number, so new ones go last.
+        ScrollLeft,
+        ScrollRight,
+        ScrollTop,
+        ScrollBottom,
+        ScrollTopLeft,
+        ScrollTopRight,
+        ScrollBottomLeft,
+        ScrollBottomRight
     }
 
     // The process's one hardware cursor, and the set whose cursor it shows.
@@ -123,6 +133,14 @@ namespace C3Presentation
                     "cursor gotomine",
                     1,
                     1),
+                [C3GameCursorKind.ScrollLeft] = LoadCur(gameRoot, "cursor scroll left"),
+                [C3GameCursorKind.ScrollRight] = LoadCur(gameRoot, "cursor scroll right"),
+                [C3GameCursorKind.ScrollTop] = LoadCur(gameRoot, "cursor scroll top"),
+                [C3GameCursorKind.ScrollBottom] = LoadCur(gameRoot, "cursor scroll bottom"),
+                [C3GameCursorKind.ScrollTopLeft] = LoadCur(gameRoot, "cursor scroll top left"),
+                [C3GameCursorKind.ScrollTopRight] = LoadCur(gameRoot, "cursor scroll top right"),
+                [C3GameCursorKind.ScrollBottomLeft] = LoadCur(gameRoot, "cursor scroll bottom left"),
+                [C3GameCursorKind.ScrollBottomRight] = LoadCur(gameRoot, "cursor scroll bottom right"),
                 [C3GameCursorKind.Boarding] = LoadResource("C3Window/cursor.board", 1, 1),
                 [C3GameCursorKind.Move] = LoadResource("C3Window/cursor.move", 16, 16),
                 [C3GameCursorKind.ResizeNwse] = LoadResource("C3Window/cursor.resize.nwse", 16, 16),
@@ -299,6 +317,74 @@ namespace C3Presentation
                 new Vector2(hotspotX, hotspotY));
         }
 
+        // The arrow for a direction the screen's edge scrolls to, or none.
+        internal static C3GameCursorKind? Scroll(Vector2Int direction) => (direction.x, direction.y) switch
+        {
+            (0, 0) => null,
+            ( < 0, 0) => C3GameCursorKind.ScrollLeft,
+            ( > 0, 0) => C3GameCursorKind.ScrollRight,
+            (0, > 0) => C3GameCursorKind.ScrollTop,
+            (0, < 0) => C3GameCursorKind.ScrollBottom,
+            ( < 0, > 0) => C3GameCursorKind.ScrollTopLeft,
+            ( > 0, > 0) => C3GameCursorKind.ScrollTopRight,
+            ( < 0, < 0) => C3GameCursorKind.ScrollBottomLeft,
+            _ => C3GameCursorKind.ScrollBottomRight
+        };
+
+        // The original's scroll arrows are Windows cursor files, which hold
+        // their own hotspot.
+        private static CursorDefinition? LoadCur(string gameRoot, string fileName)
+        {
+            try
+            {
+                return ReadCur(File.ReadAllBytes(C3Assets.C3AssetSet.ForGameRoot(gameRoot).Named(fileName)), fileName);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"The {fileName} is left out: {exception.Message}");
+                return null;
+            }
+        }
+
+        // The first image of a .cur, 24-bit colours under a one-bit mask:
+        // both bottom row first, each row padded to four bytes.
+        internal static CursorDefinition ReadCur(byte[] bytes, string name)
+        {
+            const int directoryBytes = 22, headerBytes = 40;
+            if (bytes.Length < directoryBytes || BitConverter.ToUInt16(bytes, 0) != 0 || BitConverter.ToUInt16(bytes, 2) != 2 ||
+                BitConverter.ToUInt16(bytes, 4) == 0)
+                throw new InvalidDataException("It is not a cursor file.");
+            var hotspot = new Vector2(BitConverter.ToUInt16(bytes, 10), BitConverter.ToUInt16(bytes, 12));
+            uint offset = BitConverter.ToUInt32(bytes, 18);
+            const int size = DefaultCursorSize, rowBytes = size * 3, maskRowBytes = size / 8;
+            if (offset > bytes.Length - headerBytes || bytes.Length - offset < headerBytes + size * (rowBytes + maskRowBytes))
+                throw new InvalidDataException("The cursor file is cut short.");
+            int header = (int)offset;
+            if (BitConverter.ToInt32(bytes, header) != headerBytes || BitConverter.ToInt32(bytes, header + 4) != size ||
+                BitConverter.ToInt32(bytes, header + 8) != size * 2 || BitConverter.ToUInt16(bytes, header + 14) != 24 ||
+                BitConverter.ToInt32(bytes, header + 16) != 0)
+                throw new InvalidDataException($"A cursor must be {size} by {size} pixels of 24-bit colour.");
+
+            int colours = header + headerBytes, mask = colours + size * rowBytes;
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    int colour = colours + y * rowBytes + x * 3;
+                    bool clear = (bytes[mask + y * maskRowBytes + x / 8] & 0x80 >> x % 8) != 0;
+                    pixels[y * size + x] = clear ? default
+                        : new Color32(bytes[colour + 2], bytes[colour + 1], bytes[colour], 255);
+                }
+
+            Texture2D texture = C3GeneratedObject.Mark(new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = $"C3 Cursor {name}", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+            });
+            texture.SetPixels32(pixels);
+            texture.Apply(updateMipmaps: false, makeNoLongerReadable: false);
+            return new CursorDefinition(texture, hotspot);
+        }
+
         // A cursor the original lacks, from this project's resources; a copy,
         // so Dispose destroys it as it does the others.
         private static CursorDefinition LoadResource(string path, int hotspotX, int hotspotY, bool mirror = false)
@@ -318,7 +404,7 @@ namespace C3Presentation
             return new CursorDefinition(texture, new Vector2(hotspotX, hotspotY));
         }
 
-        private readonly struct CursorDefinition
+        internal readonly struct CursorDefinition
         {
             public CursorDefinition(Texture2D texture, Vector2 hotspot)
             {

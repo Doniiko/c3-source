@@ -168,7 +168,8 @@ namespace C3Presentation
             string set = C3SharedObjectResources.SetKey(
                 blueprint.Participants.Select(participant => participant.CountrySid), result.objectSeason);
             C3ObjectRenderResources? shared = result.objectShader == C3MapObjectBuilder.ResolveShader(null)
-                ? await process.ObjectResources.AcquireAsync(process, result.gameRoot, set, budget, cancellationToken, sourceObjectCatalog.Assets)
+                ? await process.ObjectResources.AcquireAsync(process, result.gameRoot, set, budget, cancellationToken, sourceObjectCatalog.Assets,
+                    blueprint.Participants.Count(participant => !C3MercenaryPlayer.Is(participant)))
                 : null;
             C3MapObjectBuilder.PreparedMapObjects prepared;
             try

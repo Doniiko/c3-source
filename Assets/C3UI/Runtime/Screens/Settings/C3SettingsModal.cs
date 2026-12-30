@@ -312,19 +312,24 @@ namespace C3UI.Screens.Settings
                 process.Settings.Defaults.MineBadges);
             AddBadges("transport-badges", "transports", () => draft.TransportBadges,
                 value => draft.TransportBadges = value, process.Settings.Defaults.TransportBadges);
-            AddBadges("production-badges", "production", () => draft.ProductionBadges,
-                value => draft.ProductionBadges = value, process.Settings.Defaults.ProductionBadges);
-            AddBadges("upgrade-badges", "upgrades", () => draft.UpgradeBadges, value => draft.UpgradeBadges = value,
-                process.Settings.Defaults.UpgradeBadges);
+            AddBadges("production-badges", "production", () => draft.TrainingBadges,
+                value => draft.TrainingBadges = value, process.Settings.Defaults.TrainingBadges);
+            AddBadges("upgrade-badges", "upgrades", () => draft.ResearchBadges, value => draft.ResearchBadges = value,
+                process.Settings.Defaults.ResearchBadges);
+            AddBadges("income-badges", "income", () => draft.IncomeBadges, value => draft.IncomeBadges = value,
+                process.Settings.Defaults.IncomeBadges);
             Helper(AddToggle(general, "allied-badges", "@ui.settings.world_badges.allies.title",
                 "@ui.settings.world_badges.allies.description", () => draft.AlliedBadges,
                 value => draft.AlliedBadges = value, process.Settings.Defaults.AlliedBadges));
+
+            AddToggle(general, "relation-marks", "@ui.settings.relation_marks.title", "@ui.settings.relation_marks.description",
+                () => draft.RelationMarks, value => draft.RelationMarks = value, process.Settings.Defaults.RelationMarks);
 
             Category controls = AddCategory("controls", "@ui.settings.category.controls");
             AddToggle(controls, "edge-scrolling", "@ui.settings.edge_scrolling.title", "@ui.settings.edge_scrolling.description",
                 () => draft.EdgeScrolling, value => draft.EdgeScrolling = value, process.Settings.Defaults.EdgeScrolling);
             Helper(AddToggle(controls, "minimap-zoom", "@ui.settings.minimap_zoom.title", "@ui.settings.minimap_zoom.description",
-                () => draft.MinimapZoom, value => draft.MinimapZoom = value, process.Settings.Defaults.MinimapZoom));
+                () => draft.MinimapWheelZoom, value => draft.MinimapWheelZoom = value, process.Settings.Defaults.MinimapWheelZoom));
             AddToggle(controls, "touchpad", "@ui.settings.touchpad.title", "@ui.settings.touchpad.description",
                 () => draft.Touchpad, value => draft.Touchpad = value, process.Settings.Defaults.Touchpad);
             AddSlider(controls, "camera-move-speed", "@ui.settings.camera_move_speed.title", "@ui.settings.camera_move_speed.description", 0.25f, 3,
@@ -447,12 +452,21 @@ namespace C3UI.Screens.Settings
                     () => Math.Max(0, Array.IndexOf(backends, draft.GraphicsBackend)),
                     value => draft.GraphicsBackend = backends[value], 0);
             Section(graphics, "rendering", "@ui.settings.section.rendering");
+            AddSlider(graphics, "image-brightness", "@ui.settings.image_brightness.title",
+                "@ui.settings.image_brightness.description",
+                C3SettingsValues.MinimumImageBrightness, C3SettingsValues.MaximumImageBrightness,
+                () => draft.ImageBrightness, value => draft.ImageBrightness = value,
+                process.Settings.Defaults.ImageBrightness);
             AddSlider(graphics, "render-scale", "@ui.settings.render_scale.title", "@ui.settings.render_scale.description",
                 0.5f, 2f, () => draft.RenderScalePercent / 100f,
                 value => draft.RenderScalePercent = Mathf.RoundToInt(value * 20) * 5, 1f, step: 0.05f);
             AddRow(graphics, "world-resolution", "@ui.settings.world_resolution.title",
                 "@ui.settings.world_resolution.description", worldResolution, () => { }, () => false);
             refreshEditors.Add(RefreshRenderSize);
+            AddToggle(graphics, "adaptive-resolution", "@ui.settings.adaptive_resolution.title",
+                "@ui.settings.adaptive_resolution.description",
+                () => draft.AdaptiveResolution, value => draft.AdaptiveResolution = value,
+                process.Settings.Defaults.AdaptiveResolution);
             C3SettingsItem upscalerRow = AddSelect(graphics, "upscaler", "@ui.settings.upscaler.title",
                 "@ui.settings.upscaler.description", new[] { "FSR 1.0", "@ui.settings.upscaler.bilinear" },
                 () => (int)draft.Upscaler, value => draft.Upscaler = (C3Upscaler)value, 0);
@@ -461,7 +475,7 @@ namespace C3UI.Screens.Settings
                 value => draft.FsrSharpness = value, process.Settings.Defaults.FsrSharpness);
             refreshEditors.Add(() =>
             {
-                bool upscales = draft.RenderScalePercent < 100;
+                bool upscales = draft.RenderScalePercent < 100 || draft.AdaptiveResolution;
                 upscalerRow.SetEditorEnabled(upscales);
                 sharpnessRow.SetEditorEnabled(upscales && draft.Upscaler == C3Upscaler.Fsr);
             });
@@ -482,7 +496,8 @@ namespace C3UI.Screens.Settings
                 lowMediumHigh.Append("@settings.text.presetcustom").ToArray(),
                 () => (int)draft.GraphicsPresetAmong(process.Settings.Enhancements),
                 value => draft.ApplyGraphicsPreset((C3GraphicsPreset)value, process.Settings.Enhancements),
-                (int)process.Settings.Defaults.GraphicsPresetAmong(process.Settings.Enhancements));
+                (int)process.Settings.Defaults.GraphicsPresetAmong(process.Settings.Enhancements),
+                reset: () => draft.CopyGraphicsPreset(process.Settings.Defaults, process.Settings.Enhancements));
             AddSelect(graphics, "texture-filtering", "@ui.settings.texture_filtering.title",
                 "@ui.settings.texture_filtering.description",
                 new[]
@@ -719,10 +734,10 @@ namespace C3UI.Screens.Settings
                 "@ui.settings.discord_activity.description", () => draft.DiscordActivity,
                 value => draft.DiscordActivity = value, process.Settings.Defaults.DiscordActivity);
 
-            // Only rooms use the preferred colour; wrap into two rows of eight.
+            // Only rooms use the preferred colour; wrap into rows of nine.
             // A flex gap trails every swatch but the last, shifting the last row
             // off the columns, so each column but the first leads with the gap.
-            const int ColorColumns = 8;
+            const int ColorColumns = 9;
             var colors = new VisualElement { name = "player-color" };
             colors.style.flexDirection = FlexDirection.Row;
             colors.style.alignItems = Align.Center;
@@ -848,7 +863,8 @@ namespace C3UI.Screens.Settings
 
         private C3SettingsItem AddSelect(Category category, string id, string title, string description,
             IReadOnlyList<string> choices, Func<int> read, Action<int> write, int defaultIndex,
-            bool available = true, Func<string, bool>? choiceAvailable = null, bool translateChoices = true)
+            bool available = true, Func<string, bool>? choiceAvailable = null, bool translateChoices = true,
+            Action? reset = null)
         {
             var select = new C3Select(string.Empty, choices.ToList()) { TranslateChoices = translateChoices };
             select.SetEnabled(available);
@@ -864,7 +880,7 @@ namespace C3UI.Screens.Settings
             });
             refreshEditors.Add(() => select.SetValueWithoutNotify(choices[read()]));
             return AddRow(category, id, title, description, select,
-                () => write(defaultIndex), () => read() != defaultIndex);
+                reset ?? (() => write(defaultIndex)), () => read() != defaultIndex);
         }
 
         private C3SettingsItem AddSlider(Category category, string id, string title, string description, float minimum, float maximum,

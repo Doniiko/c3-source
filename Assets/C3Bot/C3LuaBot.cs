@@ -24,7 +24,18 @@ namespace C3Bot
         // VM calls and loop back-edges set the work budget for think, save and load.
         private const long CallSteps = 2_000_000;
         // Host calls and native library work can take time between VM checks.
-        private const double CallBackstopSeconds = 5;
+        // It is time on the clock, not of work: on a host whose processor is
+        // busy a think waits for its turn, and one cut for that loses every
+        // order it gave. The step budget is what bounds a script; this only
+        // ends a call that hangs.
+        // It bounds a script's loading too: given one second for all its files, a
+        // bot on a busy host did not load and its seat stood idle all match.
+        private const double CallBackstopSeconds = 60;
+        // A failed think weighs this much, one that ran takes one off (a bot
+        // that decides every few turns runs empty ones between), and at the
+        // limit the seat's script is to be started again.
+        private const int FailureWeight = 4;
+        private const int FailureLimit = 12;
         private const long MemoryBytes = 64L << 20;
         private const long CollectionThresholdBytes = MemoryBytes / 2;
         internal const int MaximumStateBytes = 1 << 20;
@@ -126,7 +137,7 @@ namespace C3Bot
             {
                 IntPtr stack = lua.Stack;
                 lua.Load("c3rows", File.ReadAllText(Path.Combine(C3BotAddon.BuiltInDirectory, "c3rows.g.luau")));
-                lua.Call(0, 1);
+                lua.Call(0, CallBackstopSeconds);
                 int rows = C3Luau.Reference(stack, 1);
                 C3Luau.SetTop(stack, 0);
                 lua.Load("c3", File.ReadAllText(Path.Combine(C3BotAddon.BuiltInDirectory, "c3.luau")));
@@ -140,13 +151,13 @@ namespace C3Bot
 
                 C3Luau.PushReference(stack, rows);
                 C3Luau.Release(stack, rows);
-                if (lua.Call(3, 1) != 1 || C3Luau.Type(stack, 1) != C3Luau.Function)
+                if (lua.Call(3, CallBackstopSeconds) != 1 || C3Luau.Type(stack, 1) != C3Luau.Function)
                     throw new C3LuaException("The bot API returns no entry function.");
                 enter = C3Luau.Reference(stack, 1);
                 // A bot may require the common library: the enum tables are there.
                 lua.Sandbox(directory, id, path, ("lib", Path.Combine(C3BotAddon.BuiltInDirectory, "..", "lib")));
                 lua.Load(id, script);
-                lua.Call(0, 1);
+                lua.Call(0, CallBackstopSeconds);
                 think = Global(lua, "think");
                 save = Global(lua, "save");
                 load = Global(lua, "load");
@@ -198,6 +209,10 @@ namespace C3Bot
         public bool Thinking => State != Phase.Idle;
         public int Thinks { get; private set; }
         public int FailedThinks { get; private set; }
+        // Its thinks keep failing: what the script holds is broken, or it
+        // meets the same error every turn (C3BotSystem.Restart).
+        public bool Failing => failures >= FailureLimit;
+        private int failures;
         // The orders its thinks have sent.
         public int Orders { get; private set; }
         // What the seat's thinks have taken of the main thread, and of the
@@ -380,6 +395,16 @@ namespace C3Bot
                 outbox.Orders.Clear();
                 Fail(FormattableString.Invariant($"Orders dropped: {dropped}. {failure}\nwork={LastThinkSeconds * 1000:F1}ms steps={LastThinkSteps} gc={gc0}/{gc1}/{gc2} start={StartStateBytes}B end={LastStateBytes}B known_rows={LastKnownRows}"));
             }
+            else if (outbox.Broken != null)
+            {
+                // A part of the think failed; the rest ran and its orders go.
+                FailedThinks++;
+                Debug.LogWarning($"{label}: a part of the turn failed. {outbox.Broken}");
+                Log(true, outbox.Broken);
+                Failed?.Invoke(this, turn, outbox.Broken);
+            }
+            if (calling == think)
+                failures = failure != null || outbox.Broken != null ? failures + FailureWeight : Math.Max(0, failures - 1);
             Orders += outbox.Orders.Count;
             foreach ((string kind, string fields) in outbox.Reports)
             {

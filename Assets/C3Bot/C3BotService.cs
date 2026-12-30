@@ -66,8 +66,10 @@ namespace C3Bot
             if (cachedRuleSet != null && cachedRules.Equals(rules) && cachedRuleSet.PeaceEndTick == endTick)
                 return cachedRuleSet;
             RuleSet response = new() { PeaceEndTick = endTick };
+            // How fast the server plays is no part of the game: no bot is told.
             foreach (C3MatchRule rule in C3MatchRules.Definitions)
-                response.Rules.Add(new MatchRule { Key = rule.Key, Value = rule.TextOf(rules) });
+                if (rule.Key is not ("auto-speed" or "auto-speed-floor"))
+                    response.Rules.Add(new MatchRule { Key = rule.Key, Value = rule.TextOf(rules) });
             // The bans and limits too, when the match has any.
             var content = new Dictionary<string, string>();
             rules.Content.AddTo(content);

@@ -149,6 +149,12 @@ namespace C3World
         [C3ProcessShared("constant table")]
         public static readonly C3Packet<C3Ping> Ping = new(C3NetworkPacketKind.MatchPing, C3PingCodec.Unmarshal);
         [C3ProcessShared("constant table")]
+        public static readonly C3Packet<C3TreatyCommand> TreatySend =
+            new(C3NetworkPacketKind.MatchTreatySend, C3TreatyCommand.Unmarshal);
+        [C3ProcessShared("constant table")]
+        public static readonly C3Packet<C3TreatyState> TreatyState =
+            new(C3NetworkPacketKind.MatchTreatyState, C3TreatyState.Unmarshal);
+        [C3ProcessShared("constant table")]
         public static readonly C3Packet<C3Surrender> Surrender =
             new(C3NetworkPacketKind.MatchSurrender, C3SurrenderCodec.Unmarshal);
         [C3ProcessShared("constant table")]

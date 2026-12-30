@@ -129,7 +129,7 @@ namespace C3UI.Controls.UnitControl
                 owner.style.display = DisplayStyle.None;
                 return;
             }
-            bool useSwatchArt = value <= 14 || process == null ||
+            bool useSwatchArt = value <= 14 || process == null || value <= 17 &&
                 GetFirstAncestorOfType<C3ControlsRoot>()?.AssetProvider?.Catalog.HasExtendedKeyColors == true;
             if (useSwatchArt)
             {

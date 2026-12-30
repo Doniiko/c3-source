@@ -71,6 +71,10 @@ namespace C3Presentation
         Task<(IC3Room? Room, string? Gone, bool Ended)> EnterMatchRoomAsync(C3RememberedMatch remembered,
             C3PeerSignals signals, CancellationToken cancellationToken);
 
+        // What its room list says of the remembered match's room; null while
+        // it has no list, or for a match of another network.
+        C3MatchRoomStanding? Standing(C3RememberedMatch match);
+
         // What this player is doing, for those its network shows it to: idle,
         // lobby or game.
         void SetStatus(string status);
@@ -115,6 +119,19 @@ namespace C3Presentation
 
         // The match server's peers over the room; null for a direct one.
         IC3MatchServerPeers? Peers { get; }
+
+        // Who should host the open lobby; null for unknown. HostAdviceFor
+        // names its players as the lobby does: this one, the host's, and
+        // playerOf for the others, null for one it does not know.
+        C3CentralEvent? HostAdvice { get; }
+        C3HostAdviceView? HostAdviceFor(int self, int host, Func<C3CentralMember, int?> playerOf);
+
+        // How strong the players are by their past matches: asked for, then
+        // told, by lobby players as HostAdviceFor names them. Strengths is
+        // null until an answer comes; a room with no coordinator gives none.
+        C3CentralEvent? Strengths { get; }
+        void AskStrengths();
+        IReadOnlyDictionary<int, int> StrengthsFor(int self, int host, Func<C3CentralMember, int?> playerOf);
 
         // Its host may hand it to another member, or leave it to one: the
         // lobby goes on without its host (C3LobbyHost.Leave).
@@ -164,6 +181,11 @@ namespace C3Presentation
 
         // A promoted host keeps the lobby's password on the room.
         void KeepPassword(string password);
+
+        // The room goes on with the match of another one, whose host's
+        // computer is gone: its listing says so from the next Publish, and
+        // that match's players find it (IC3RoomConnector.Standing).
+        void Continue(string room);
 
         // Lists the room, or updates it.
         void Publish(C3LobbySummary summary, bool started);

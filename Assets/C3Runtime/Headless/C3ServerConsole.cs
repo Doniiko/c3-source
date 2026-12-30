@@ -112,7 +112,7 @@ namespace C3Runtime
 
             // The player owns stdout when -logFile is "-".
             public override void WriteLine(string? line) =>
-                UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}{1}", Mark, line);
+                C3PlainLog.Write("{0}{1}", Mark, line);
         }
 
         // A command that waits for the match or the disk holds the next one.

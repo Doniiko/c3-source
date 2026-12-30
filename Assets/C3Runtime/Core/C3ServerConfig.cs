@@ -35,6 +35,11 @@ namespace C3Runtime
         [JsonProperty("coordinatorToken"), C3Secret, Description("Optional coordinator token, sent on every coordinator request.")]
         public string CoordinatorToken { get; set; } = string.Empty;
 
+        // Read by the launcher alone (Launcher/C3SessionReport.cs).
+        [JsonProperty("sendReports"),
+         Description("After each game the Windows launcher sends the coordinator a report: the log, crash files, the computer's load and the recordings of hosted online matches; false sends none.")]
+        public bool SendReports { get; set; }
+
         [JsonProperty("aboutUrl"), Description("The game's about page, linked from the disclaimer; empty shows no link.")]
         public string AboutUrl { get; set; } = string.Empty;
 

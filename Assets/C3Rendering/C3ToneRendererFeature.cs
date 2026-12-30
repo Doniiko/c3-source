@@ -957,6 +957,7 @@ namespace C3Rendering
             private static readonly int VignetteId = Shader.PropertyToID("_C3Vignette");
             private static readonly int FxaaEnabledId = Shader.PropertyToID("_C3FxaaEnabled");
             private static readonly int ToneEncodeId = Shader.PropertyToID("_C3ToneEncode");
+            private static readonly int ImageBrightnessId = Shader.PropertyToID("_C3ImageBrightness");
             private static readonly int SsaoId = Shader.PropertyToID("_C3Ssao");
             private static readonly int SsaoDepthId = Shader.PropertyToID("_C3SsaoDepth");
             private static readonly int SsaoColorId = Shader.PropertyToID("_C3SsaoColor");
@@ -1291,6 +1292,8 @@ namespace C3Rendering
                         data.settings.VignetteAdjust,
                         data.settings.ContrastEnabled ? 1f : 0f));
                     Properties.SetFloat(ToneEncodeId, data.encode ? 1f : 0f);
+                    // A capture in daylight (the minimap's) keeps its picture.
+                    Properties.SetFloat(ImageBrightnessId, data.settings.Daylit ? 1f : settings.Graphics.ImageBrightness);
                     Properties.SetFloat(
                         FxaaEnabledId,
                         settings.Graphics.FastApproximateAntiAliasingEnabled ? 1f : 0f);

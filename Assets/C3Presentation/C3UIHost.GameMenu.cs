@@ -153,6 +153,7 @@ namespace C3Presentation
                     command => transferClient.Commands.SendResources(transferClient.PrimarySlot, command) ==
                         PlayerCommandSubmissionResult.Queued);
             }
+            if (TreatiesOpenable) gameMenu.OfferTreaties(OpenTreaties);
             // The original offers surrender to a player still in the match
             // and ignores spectators.
             gameMenu.SurrenderEnabled = MatchClient() is { } client && !client.Players.IsSpectator &&

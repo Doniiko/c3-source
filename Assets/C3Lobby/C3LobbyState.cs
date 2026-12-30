@@ -41,11 +41,11 @@ namespace C3Lobby
     // host's say. Plain C#: no Unity, no sockets.
     public sealed class C3LobbyState
     {
-        // Room seat capacity: up to 16 playing seats and 4 spectator seats.
-        public const int MaximumPlayers = 20;
-        public const int MaximumPlaying = 16;
-        // Seat colours; matches the 16 playable seats.
-        public const int Colours = 16;
+        // Room seat capacity: up to 25 playing seats and 4 spectator seats.
+        public const int MaximumPlayers = 29;
+        public const int MaximumPlaying = 25;
+        // Seat colours; matches the playable seats.
+        public const int Colours = 25;
         // The game name input takes 26 characters.
         public const int MaximumGameNameLength = 26;
         public const int MaximumNameLength = 32;
@@ -124,7 +124,7 @@ namespace C3Lobby
             Password = password;
             Map = last.Map;
             assignmentSpawnCount = Map.Parameters(Math.Max(1, C3SpawnAssignment.Starts(
-                last.Seats.Where(seat => seat.Plays).Select(seat => seat.Team).ToArray(), last.Map.StartPositions))).Players;
+                last.Seats.Where(seat => seat.Plays).Select(seat => seat.Team).ToArray(), last.Map.StartPositions, last.Map.MostStarts))).Players;
             Rules = !HasPassword && last.Rules.Spectators == C3SpectatorsRule.Password
                 ? last.Rules.WithSpectators(C3SpectatorsRule.Off)
                 : last.Rules;
@@ -480,8 +480,8 @@ namespace C3Lobby
         // each, or one a team when teams share starts.
         public int StartPoints => Starts(Map);
 
-        private int Starts(C3LobbyMap map) => Math.Max(1, C3SpawnAssignment.Starts(PlayingTeams, map.StartPositions));
-        private int Least(C3LobbyMap map) => Math.Max(1, C3SpawnAssignment.Least(PlayingTeams, map.StartPositions));
+        private int Starts(C3LobbyMap map) => Math.Max(1, C3SpawnAssignment.Starts(PlayingTeams, map.StartPositions, map.MostStarts));
+        private int Least(C3LobbyMap map) => Math.Max(1, C3SpawnAssignment.Least(PlayingTeams, map.StartPositions, map.MostStarts));
 
         private int[] PlayingTeams => seats.Where(seat => seat.Plays).Select(seat => seat.Team).ToArray();
 
@@ -778,7 +778,7 @@ namespace C3Lobby
             else if (player.Seat < save.Countries.Count)
                 seats[player.Seat] = seats[player.Seat].With(C3LobbySeatKind.Open);
             else return C3LobbyRequestRejectReason.SeatUnavailable;
-            Unready(id);
+            Unready(id, fully: spectate);
             Raise();
             return null;
         }
@@ -925,7 +925,7 @@ namespace C3Lobby
             {
                 if (players[index] is not { } player || player.IsHost == (index == id)) continue;
                 players[index] = new C3LobbyPlayer(index, player.Name, index == id, index == id || player.Ready,
-                    player.Seat);
+                    player.Seat, player.FullyReady);
                 changed = true;
             }
 
@@ -1021,6 +1021,7 @@ namespace C3Lobby
             seats[seat] = next;
             Stamp(seat);
             TakeFreeColour(seat);
+            if (next.HasPlayer) Unready(next.Player, fully: next.Spectates);
             ClearReady();
             Raise();
             return null;
@@ -1159,7 +1160,7 @@ namespace C3Lobby
             generated.GameName = Clip(gameName, MaximumGameNameLength, "Game");
             generated.Map = map;
             generated.Rules = rules;
-            if (!onlyAddons) generated.ClearReady(fully: terrainChanged);
+            if (!onlyAddons) generated.ClearReady();
             return Publish(generated, C3LobbyRequestRejectReason.OptionUnavailable);
         }
 
@@ -1240,7 +1241,7 @@ namespace C3Lobby
             MapParameters parameters = current.Parameters(Starts(current));
             // A room that cannot read the layout draws without the points' positions.
             // Too few points to draw on: nobody is placed (C3LobbyStartBlock.TooFewPoints).
-            if (parameters.Players < C3SpawnAssignment.Starts(teams, current.StartPositions))
+            if (parameters.Players < C3SpawnAssignment.Least(teams, current.StartPositions, current.MostStarts))
             {
                 Array.Fill(assignments, -1);
                 return;
@@ -1473,8 +1474,8 @@ namespace C3Lobby
                 seats[old] = seats[old].With(watching ? C3LobbySeatKind.Spectator : C3LobbySeatKind.Open).WithPlayer(other);
                 seats[seat] = seats[seat].With(C3LobbySeatKind.Open).WithPlayer(id);
                 C3LobbyPlayer moved = players[other]!.Value;
-                players[other] = new C3LobbyPlayer(other, moved.Name, moved.IsHost, moved.Ready, old);
-                players[id] = new C3LobbyPlayer(id, player.Name, player.IsHost, player.Ready, seat);
+                players[other] = new C3LobbyPlayer(other, moved.Name, moved.IsHost, moved.Ready, old, moved.FullyReady);
+                players[id] = new C3LobbyPlayer(id, player.Name, player.IsHost, player.Ready, seat, player.FullyReady);
             }
             else MoveTo(id, seat, spectate: false);
             ClearReady();
@@ -1515,13 +1516,15 @@ namespace C3Lobby
             Stamp(player.Seat);
             seats[seat] = seats[seat].With(spectate ? C3LobbySeatKind.Spectator : C3LobbySeatKind.Open).WithPlayer(id);
             Stamp(seat);
-            players[id] = new C3LobbyPlayer(id, player.Name, player.IsHost, player.Ready, seat);
+            players[id] = new C3LobbyPlayer(id, player.Name, player.IsHost, player.Ready, seat, player.FullyReady);
         }
 
         // How many seats may play: the save's countries, else the map's points.
-        // Where teammates may share a point, every seat may play.
+        // Where teammates may share a point, every seat may play, as they
+        // may on a map with the most points there are.
         private int PlayingCapacity => Save?.Countries.Count ??
-            (Map.StartPositions is C3StartPositions.Manual or C3StartPositions.AlliesShare ? MaximumPlaying : Map.SpawnCount(MaximumPlaying));
+            (Map.StartPositions is C3StartPositions.Manual or C3StartPositions.AlliesShare ||
+             Map.SpawnCount(MaximumPlaying) >= MapParameters.UsualPlayers ? MaximumPlaying : Map.SpawnCount(MaximumPlaying));
 
         // Only a save's country seats play.
         // The host decides how many may join: a room
@@ -1611,18 +1614,18 @@ namespace C3Lobby
             else if (current.Order == 0) seats[seat] = current.WithOrder(nextOrder++);
         }
 
-        // A player's own change, or the host's to its seat: fully ready goes too.
-        private void Unready(int id, bool fully = true)
+        // A change to a player's seat or the room: a fully ready player accepts
+        // any, a new map too. fully: the player stops playing.
+        private void Unready(int id, bool fully = false)
         {
             if (players[id] is { IsHost: false, Ready: true } player && (fully || !player.FullyReady))
                 players[id] = new C3LobbyPlayer(id, player.Name, false, false, player.Seat);
         }
 
-        // The host changed the room: fully ready players accept it, unless
-        // the change is a new map.
-        private void ClearReady(bool fully = false)
+        // The host changed the room: fully ready players accept it.
+        private void ClearReady()
         {
-            for (int id = 1; id < MaximumPlayers; id++) Unready(id, fully);
+            for (int id = 1; id < MaximumPlayers; id++) Unready(id);
         }
 
         private void Raise()

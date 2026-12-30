@@ -46,7 +46,22 @@ local STANDOFF = 6
 -- at it, or that the army has not reached so long after choosing it, is
 -- given up, and passed over for so long.
 local STALL_SECONDS = 50
+-- An army on its way there counts as coming while it still gets nearer:
+-- on a large map the walk alone takes minutes.
 local REACH_SECONDS = 120
+local NEARER = 3
+-- The first of the army at the piece open it, however long its tail.
+local FRONT_NEAR = 12
+local FRONT = 8
+-- An army beaten below this share of what it set out with leaves the wall.
+local BEATEN = 0.6
+-- How far past where it set out an army is taken to have been drawn off.
+local ASTRAY = 40
+-- After a piece that would not fall, how many others the army tries though
+-- its target is out of sight; and how long it goes on in through the gap.
+local TRIES = 3
+local ENTER_SECONDS = 90
+local ENTERED = 12
 local GIVE_UP_SECONDS = 240
 -- The army stands at its piece within this of the point short of it.
 local AT_STAND = 15
@@ -93,6 +108,11 @@ type Opening = {
    health: number,
    moved: number,
    reached: boolean,
+   -- How far the army set out from, the nearest it came, and its strength
+   -- as it set out.
+   far: number,
+   nearest: number,
+   strength: number,
 }
 local opening: Opening? = nil
 -- When a breach whose piece was given up began: the next piece goes on
@@ -352,8 +372,16 @@ local function wall_health(at: Point): number
    return sum
 end
 
-local function begin(piece: number, at: Point, is_gate: boolean, to: Point, since: number)
+local function begin(
+   main: Force,
+   piece: number,
+   at: Point,
+   is_gate: boolean,
+   to: Point,
+   since: number
+)
    local now = world.seconds
+   local far = world.distance(main.center, at)
    opening = {
       piece = piece,
       gate = is_gate,
@@ -366,7 +394,25 @@ local function begin(piece: number, at: Point, is_gate: boolean, to: Point, sinc
       health = wall_health(at),
       moved = now,
       reached = false,
+      far = far,
+      nearest = far,
+      strength = main.strength,
    }
+end
+
+-- Whether the head of the army stands at the piece.
+local function front_at(main: Force, open: Opening): boolean
+   local near = 0
+   for _, unit in main.units do
+      local dx, dz = unit.x - open.x, unit.z - open.z
+      if dx * dx + dz * dz <= FRONT_NEAR * FRONT_NEAR then
+         near += 1
+         if near >= math.min(FRONT, main.count) then
+            return true
+         end
+      end
+   end
+   return false
 end
 
 -- Whether the piece is not falling: its health has not dropped for a
@@ -377,8 +423,13 @@ local function stalled(open: Opening, main: Force, stand: Point): boolean
    if health < open.health then
       open.health, open.moved = health, now
    end
-   if not open.reached and world.distance(main.center, stand) <= AT_STAND then
-      open.reached, open.moved = true, now
+   if not open.reached then
+      local far = world.distance(main.center, open)
+      if world.distance(main.center, stand) <= AT_STAND or front_at(main, open) then
+         open.reached, open.moved = true, now
+      elseif far <= open.nearest - NEARER then
+         open.nearest, open.moved = far, now
+      end
    end
    -- A fight about the army is no stall of the breach.
    if main.state == "engage" or main.state == "retreat" then
@@ -387,7 +438,7 @@ local function stalled(open: Opening, main: Force, stand: Point): boolean
    if open.reached then
       return now - open.moved >= STALL_SECONDS
    end
-   return now - open.chosen >= REACH_SECONDS
+   return now - open.moved >= REACH_SECONDS
 end
 
 -- The army's units that hurt the piece.
@@ -496,8 +547,11 @@ end
 
 -- The opening as it stands now: gone once its piece fell, the army left
 -- it or it was given up.
+-- How the last look at the breach ended it: "open", "stalled" or "left".
+local ended: string? = nil
 local function check(main: Force, why: string?): Opening?
    local open = opening
+   ended = nil
    if open == nil then
       return nil
    end
@@ -511,13 +565,17 @@ local function check(main: Force, why: string?): Opening?
          target = why or "",
       })
       gaps[#gaps + 1] = { x = open.x, z = open.z, at = world.seconds }
-      opening = nil
+      opening, ended = nil, "open"
       table.clear(known)
       return nil
    end
-   if world.distance(main.center, open) > REACH * 1.5 then
-      -- The army was drawn away: the breach is chosen again where it is.
-      opening = nil
+   if
+      world.distance(main.center, open) > math.max(REACH * 1.5, open.far + ASTRAY)
+      or main.strength < open.strength * BEATEN
+   then
+      -- The army was drawn away or beaten: the breach is chosen again where
+      -- it is. One still on its long way there is neither.
+      opening, ended = nil, "left"
       return nil
    end
    if world.seconds - open.asked >= ROUTE_SECONDS then
@@ -533,7 +591,7 @@ local function check(main: Force, why: string?): Opening?
             beside = true,
          })
          gaps[#gaps + 1] = { x = open.x, z = open.z, at = world.seconds }
-         opening = nil
+         opening, ended = nil, "open"
          table.clear(known)
          return nil
       end
@@ -549,7 +607,7 @@ local function check(main: Force, why: string?): Opening?
          reached = open.reached,
          after = math.round(world.seconds - open.chosen),
       })
-      opening = nil
+      opening, ended = nil, "stalled"
       table.clear(known)
       return nil
    end
@@ -594,6 +652,7 @@ function breach.through(main: Force, goal: Goal): Goal
       return goal
    end
    begin(
+      main,
       piece,
       { x = entry.x, z = entry.z },
       entry.gate,
@@ -604,14 +663,106 @@ function breach.through(main: Force, goal: Goal): Goal
    return assault(main, opening :: Opening, goal.why)
 end
 
+-- The same for a second army on its own way (the soldiers a player sent),
+-- which keeps its own opening beside the main army's.
+local other = { opening = nil :: Opening?, known = {} :: typeof(known), resumed = nil :: number? }
+local function trade()
+   opening, other.opening = other.opening, opening
+   known, other.known = other.known, known
+   resumed, other.resumed = other.resumed, resumed
+end
+-- `order` names what it was sent for: a wall chosen on the way to one place
+-- is none of the next one's, or the force went on to it after a new mark.
+local served = ""
+local function serve(order: string)
+   if served ~= order then
+      served = order
+      other.opening, other.resumed = nil, nil
+      table.clear(other.known)
+   end
+end
+function breach.apart(f: Force, goal: Goal, order: string): Goal
+   serve(order)
+   trade()
+   local found = breach.through(f, goal)
+   trade()
+   return found
+end
+
+-- Whether a wall stands between the force and the goal. One that holds a
+-- place does not leave it to break walls.
+function breach.walled(f: Force, goal: Goal, order: string): boolean
+   serve(order)
+   local now = world.seconds
+   local entry = other.known[goal.key]
+   if entry == nil or now - entry.at >= ROUTE_SECONDS then
+      local blocked, piece, at, is_gate = look(vec.xz(f.center.x, f.center.z), vec.xz(goal.x, goal.z))
+      entry = { at = now, blocked = blocked, piece = piece, gate = is_gate, x = at.x, z = at.z }
+      other.known[goal.key] = entry
+   end
+   return entry.blocked
+end
+
 -- The breach under way, kept while the army has no target: it is not left
--- half made.
-function breach.keep(main: Force): Goal?
+-- half made. A piece that would not fall is passed over for another on the
+-- same way, and through a gap the army goes on in to where it was going.
+-- An army told to stand on the defence (`home`) keeps only a breach it is at.
+local tries = 0
+local entering: { x: number, z: number, till: number, strength: number }? = nil
+function breach.keep(main: Force, home: boolean): Goal?
    if main.count == 0 then
       return nil
    end
+   local before = opening
+   if before and home and not before.reached then
+      opening, entering = nil, nil
+      return nil
+   end
    local open = check(main, nil)
-   return if open then assault(main, open, nil) else nil
+   if open then
+      return assault(main, open, nil)
+   end
+   if before and ended == "open" then
+      tries = 0
+      entering = {
+         x = before.to.x,
+         z = before.to.z,
+         till = world.seconds + ENTER_SECONDS + world.distance(main.center, before.to),
+         strength = main.strength,
+      }
+   elseif before and ended == "stalled" and tries < TRIES then
+      tries += 1
+      local to = before.to
+      local blocked, piece, at, is_gate =
+         look(vec.xz(main.center.x, main.center.z), vec.xz(to.x, to.z))
+      local row = if blocked and piece then hostile_row(piece) else nil
+      if row and piece and opens(main, world.name(row:definition(1))) then
+         begin(main, piece, at, is_gate, to, before.since)
+         return assault(main, opening :: Opening, nil)
+      end
+   elseif before then
+      tries = 0
+   end
+   local on = entering
+   if on == nil then
+      return nil
+   end
+   if
+      home
+      or world.seconds >= on.till
+      or main.strength < on.strength * BEATEN
+      or world.distance(main.center, on) <= ENTERED
+   then
+      entering = nil
+      return nil
+   end
+   return {
+      kind = "attack",
+      key = "breach-in",
+      x = on.x,
+      z = on.z,
+      why = "in through the breach",
+   }
 end
 
 function breach.prune()

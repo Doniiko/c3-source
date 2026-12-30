@@ -88,6 +88,22 @@ namespace C3Objects
         internal int Users;
         internal bool Orphaned;
 
+        // A match of this many countries draws its objects with medium
+        // textures at most. Each nation has its own, Windows backs every one
+        // with memory it promises, and full ones took gigabytes: hosts ran
+        // out of it and crashed. Fewer countries keep the player's setting.
+        public const int CrowdedCountries = 16;
+        private bool crowded;
+
+        private C3SettingsValues TextureSettings => ForTextures(process.Settings.Current);
+
+        private C3SettingsValues ForTextures(C3SettingsValues settings)
+        {
+            if (crowded && settings.TextureQuality == C3TextureQuality.High)
+                settings.TextureQuality = C3TextureQuality.Medium;
+            return settings;
+        }
+
         public C3ObjectRenderResources(
             C3Process process,
             string gameRoot,
@@ -111,6 +127,7 @@ namespace C3Objects
             : this(source.process, source.gameRoot, source.shader, source.playerColors,
                 source.assetCatalog, source.materialCatalog)
         {
+            crowded = source.crowded;
         }
 
         private C3ObjectRenderResources(
@@ -143,7 +160,8 @@ namespace C3Objects
             IReadOnlyList<Color> playerColors,
             C3FrameBudget budget,
             CancellationToken cancellationToken,
-            C3AssetSet? sourceAssets = null)
+            C3AssetSet? sourceAssets = null,
+            bool crowded = false)
         {
             C3AssetSet assetCatalog = await C3AssetSet.ForActiveContentAsync(
                 process, gameRoot, sourceAssets?.Addons ?? C3Runtime.C3AddonSet.Empty, budget.Progress);
@@ -157,7 +175,7 @@ namespace C3Objects
                 shader,
                 playerColors,
                 assetCatalog,
-                materialCatalog);
+                materialCatalog) { crowded = crowded };
         }
 
         public IReadOnlyList<Mesh> Meshes => models.Meshes;
@@ -203,7 +221,7 @@ namespace C3Objects
                 string path = definition.Texture.Path.Value!;
                 string key = TextureKey(path, definition);
                 if (!textures.ContainsKey(key) && !(pendingTextures.TryGetValue(key, out var queued) && !queued.IsCanceled))
-                    pendingTextures[key] = C3ObjectTextureReader.ReadAsync(process.Settings.Current, assetCatalog.File(path), definition, token, decodeWorkers,
+                    pendingTextures[key] = C3ObjectTextureReader.ReadAsync(TextureSettings, assetCatalog.File(path), definition, token, decodeWorkers,
                         progress).AsTask();
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
@@ -374,6 +392,7 @@ namespace C3Objects
 
             corpse = new Material(materials[materialIndex]);
             ConfigureCorpse(corpse);
+            ApplyUnitShadows(corpse);
             C3GeneratedObject.Mark(corpse);
             corpseMaterials.Add(materialIndex, corpse);
             return corpse;
@@ -570,6 +589,7 @@ namespace C3Objects
                     material,
                     definition.BlendMode,
                     gameShader.Profile);
+                ApplyUnitShadows(material);
                 return material;
             }
             catch
@@ -672,13 +692,13 @@ namespace C3Objects
             {
                 decoded = pendingTextures.TryGetValue(key, out var decoding)
                     ? await decoding
-                    : await C3ObjectTextureReader.ReadAsync(process.Settings.Current, assetCatalog.File(assetPath), definition, cancellationToken,
+                    : await C3ObjectTextureReader.ReadAsync(TextureSettings, assetCatalog.File(assetPath), definition, cancellationToken,
                         progress: budget.Progress);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 // Another preparation queued it and was cancelled.
-                decoded = await C3ObjectTextureReader.ReadAsync(process.Settings.Current, assetCatalog.File(assetPath), definition, cancellationToken,
+                decoded = await C3ObjectTextureReader.ReadAsync(TextureSettings, assetCatalog.File(assetPath), definition, cancellationToken,
                     progress: budget.Progress);
             }
             pendingTextures.Remove(key);
@@ -688,7 +708,7 @@ namespace C3Objects
                 return cached;
             }
 
-            Texture2D texture = C3ObjectTextureReader.Realize(decoded, process.Settings.Current, budget.Progress);
+            Texture2D texture = C3ObjectTextureReader.Realize(decoded, TextureSettings, budget.Progress);
             textures.Add(key, texture);
             textureDefinitions.Add(key, definition);
             return texture;
@@ -711,19 +731,33 @@ namespace C3Objects
             C3ObjectMaterialDefinition definition,
             C3AssetSet assets)
         {
-            return C3ObjectTextureReader.Read(process.Settings.Current, assets.File(definition.Texture.Path.Value ??
+            return C3ObjectTextureReader.Read(TextureSettings, assets.File(definition.Texture.Path.Value ??
                 throw new InvalidDataException("material texture path is missing")), definition);
+        }
+
+        // Whether the material draws into the shadow map: an animated model
+        // other than a building (a mill) only with the units' shadows on.
+        private void ApplyUnitShadows(Material material)
+        {
+            bool unit = material.GetFloat("_C3SkinEnabled") > 0.5f &&
+                (int)material.GetFloat("_ShaderProfile") != (int)C3ObjectShaderProfile.Building;
+            material.SetShaderPassEnabled("ShadowCaster",
+                !unit || process.Settings.Current.Enhancement(C3Enhancements.UnitShadows));
         }
 
         private void ApplyGraphicsSettings()
         {
             C3SettingsValues settings = process.Settings.Current;
-            if (settings.TextureQuality != appliedSettings.TextureQuality)
+            if (ForTextures(settings).TextureQuality != ForTextures(appliedSettings).TextureQuality)
             {
                 ReloadTextures(assetCatalog);
             }
             foreach (Texture2D texture in textures.Values)
                 process.Graphics.ApplyTextureFiltering(texture);
+            if (settings.Enhancement(C3Enhancements.UnitShadows) !=
+                appliedSettings.Enhancement(C3Enhancements.UnitShadows))
+                foreach (Material material in materials.Concat(corpseMaterials.Values))
+                    if (material != null) ApplyUnitShadows(material);
             appliedSettings = settings;
         }
 
@@ -778,6 +812,7 @@ namespace C3Objects
             for (int index = 0; index < materialBindings.Count; index++)
             {
                 materials[materialBindings[index].Index].CopyPropertiesFromMaterial(replacements[index]);
+                ApplyUnitShadows(materials[materialBindings[index].Index]);
                 C3GeneratedObject.Destroy(replacements[index]);
             }
             foreach (KeyValuePair<int, Material> corpse in corpseMaterials)
@@ -785,6 +820,7 @@ namespace C3Objects
                 corpse.Value.CopyPropertiesFromMaterial(materials[corpse.Key]);
                 corpse.Value.name = materials[corpse.Key].name;
                 ConfigureCorpse(corpse.Value);
+                ApplyUnitShadows(corpse.Value);
             }
             foreach (Texture2D texture in textures.Values) C3GeneratedObject.Mark(texture);
             foreach (Texture2D texture in previousTextures.Values) C3GeneratedObject.Destroy(texture);
@@ -844,6 +880,7 @@ namespace C3Objects
         private Task<C3ObjectRenderResources>? set;
         private string? setRoot;
         private C3AssetSet? setSourceAssets;
+        private bool setCrowded;
 
         // Several matches of four nations each. Edit-mode tests keep
         // nothing between their matches unless they set the override.
@@ -855,24 +892,30 @@ namespace C3Objects
                 .OrderBy(sid => sid, StringComparer.OrdinalIgnoreCase));
 
         // The set, held until Return; preparing under setKey marks it used.
+        // countries are the match's; a map preview, which has none, takes the
+        // set as it is.
         public async ValueTask<C3ObjectRenderResources> AcquireAsync(
             C3Process process,
             string gameRoot,
             string setKey,
             C3FrameBudget budget,
             CancellationToken cancellationToken,
-            C3AssetSet? sourceAssets = null)
+            C3AssetSet? sourceAssets = null,
+            int? countries = null)
         {
+            bool crowded = countries is { } count ? count >= C3ObjectRenderResources.CrowdedCountries : setCrowded;
             string root = Path.GetFullPath(gameRoot);
             C3AssetSet? addonAssets = sourceAssets is { Addons: { Count: > 0 } } ? sourceAssets : null;
             if (set == null || set.IsFaulted || set.IsCanceled ||
-                !string.Equals(setRoot, root, StringComparison.OrdinalIgnoreCase) || setSourceAssets != addonAssets)
+                !string.Equals(setRoot, root, StringComparison.OrdinalIgnoreCase) || setSourceAssets != addonAssets ||
+                setCrowded != crowded)
             {
                 Release();
                 setRoot = root;
                 setSourceAssets = addonAssets;
+                setCrowded = crowded;
                 // Shared by every caller, so no caller's cancellation stops it.
-                set = CreateAsync(process, root, budget, sourceAssets);
+                set = CreateAsync(process, root, budget, sourceAssets, crowded);
             }
 
             Task<C3ObjectRenderResources> acquired = set;
@@ -885,10 +928,11 @@ namespace C3Objects
         }
 
         private async Task<C3ObjectRenderResources> CreateAsync(C3Process process, string root, C3FrameBudget budget,
-            C3AssetSet? sourceAssets)
+            C3AssetSet? sourceAssets, bool crowded)
         {
             C3ObjectRenderResources created = await C3ObjectRenderResources.CreateAsync(process, root,
-                C3MapObjectBuilder.ResolveShader(null), C3PlayerColors.All(process, sourceAssets?.Addons), budget, CancellationToken.None, sourceAssets);
+                C3MapObjectBuilder.ResolveShader(null), C3PlayerColors.All(process, sourceAssets?.Addons), budget, CancellationToken.None, sourceAssets,
+                crowded);
             created.Shared = this;
             return created;
         }

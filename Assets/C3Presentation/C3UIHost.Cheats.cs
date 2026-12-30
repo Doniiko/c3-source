@@ -379,7 +379,7 @@ namespace C3Presentation
                 bool players = editing && button == bar.Resources;
                 C3MapState? map = players ? session.MapEditor.State : null;
                 var page = new C3CheatsResourcesPage(process, CheatSides(client), button == bar.Stocks ? null : balloonIcon,
-                    players ? process.OfferedBots : null, side => session.MapEditor.Bots.GetValueOrDefault(side, C3BotTypes.Idle.Id),
+                    players ? C3BotTypes.WithIdle(process.OfferedBots) : null, side => session.MapEditor.Bots.GetValueOrDefault(side, C3BotTypes.Idle.Id),
                     map == null ? null : side => map.StartingSets.GetValueOrDefault(side));
                 page.BotChosen += (side, bot) => session.MapEditor.Bots[side] = bot;
                 page.StartingSetChosen += (side, mode) =>

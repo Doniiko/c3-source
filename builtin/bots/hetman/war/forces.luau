@@ -31,6 +31,7 @@ local fleet = require "@pkg/naval/fleet"
 local head = require "@pkg/strategy/head"
 local siege = require "@pkg/war/siege"
 local relief = require "@pkg/war/relief"
+local wishes = require "@pkg/strategy/wishes"
 local searaid = require "@pkg/war/searaid"
 local memory = require "@pkg/strategy/memory"
 type Plan = memory.Plan
@@ -78,6 +79,8 @@ local RANK: "economy" = "economy"
 -- rally stand from home; how far from home the guard may follow a fight;
 -- the odds at which the guard takes on a threat alone.
 local GUARD_AHEAD = 10
+-- Between two forces that stand one behind the other.
+local BODY_GAP = 5
 local RALLY_AHEAD = 30
 local LEASH = 60
 local GUARD_ODDS = 1.2
@@ -113,6 +116,13 @@ local REJOIN = 40
 local BLOCK_FOOT = 40
 local BLOCK_HORSE = 25
 local BLOCK_SECONDS = 60
+-- And the block is this share of the army it goes to, or after twice the
+-- wait at least this many: men sent after an army by threes and fives met
+-- its enemy alone.
+local BLOCK_SHARE = 0.2
+local BLOCK_LEAST = 25
+-- Those of the army left further behind it than this wait with the block.
+local STRAY = 45
 local OUTGROWN = 0.5
 -- Since when the reserve has held anyone.
 local gathering_since: number? = nil
@@ -154,7 +164,28 @@ local DEFENCE_HOLD = 40
 local defended_at = -math.huge
 
 -- A reserve sent separately must leave the bulk of the field army free.
-local RELIEF_SHARE = 0.22
+-- The share of all soldiers sent to an ally losing badly, the least of them
+-- worth sending, the least of the enemy there they and the ally's own must
+-- come to, and the longest walk.
+-- The share of all soldiers an allied player's order takes, whatever the
+-- rest is doing; the rest stays the seat's own to lead.
+local ORDER_SHARE = 0.4
+local RELIEF_SHARE = 0.5
+local RELIEF_LEAST = 40
+local RELIEF_ODDS = 0.5
+local RELIEF_WALK = 300
+local RELIEF_AGAIN = 20
+local relief_asked = -math.huge
+-- The seat fights where enemies this near its army come to so much of it: a
+-- handful of peasants' guards or an idle town is no war of its own.
+local FIGHT_REACH = 60
+local FIGHT_SHARE = 0.25
+local FREE_SECONDS = 5
+local fought_at = -math.huge
+local RELIEF_SAY = 30
+local relief_said = -math.huge
+-- The reserve is out helping an ally, or on its way back.
+local relief_out = false
 local relief_goal: Goal?
 local helping = 0
 
@@ -163,6 +194,8 @@ local helping = 0
 -- of its slowest soldier's speed, plus this margin in seconds, fills what
 -- is left of peace.
 local PEACE_STAGE = 0.7
+-- And no nearer the border of the own ground than this.
+local PEACE_BORDER = 24
 local MARCH_PACE = 1.0
 local PEACE_MARGIN = 20
 -- For so many seconds after peace targets are weighed by their distance from the army alone.
@@ -260,6 +293,34 @@ local function ensure(job: Job): Force
    return made
 end
 
+-- An attack is made with every soldier there is: while the main army is out
+-- on one, no guard is kept at the town. The posts at the mines stay, the
+-- soldiers an ally's order took are his, and the newly made gather at home
+-- and follow in blocks.
+local OUT: { [string]: boolean } = { op = true, finish = true, siege = true, breach = true }
+-- A raid under this share of all the soldiers turns no attack round.
+local OUT_THREAT = 0.12
+-- And one under this share is no alarm: a few stragglers by the town kept
+-- the guard at home through every attack.
+local ALARM_THREAT = 0.04
+local out = false
+local function offensive(goal: Goal?): boolean
+   return goal ~= nil and OUT[string.match(goal.key, "^%a+") or ""] == true
+end
+local function alarmed(): boolean
+   local threat = sight.threats[1]
+   local least = sight.own * ALARM_THREAT
+   return picture.intruding > least
+      or forces.defence ~= nil
+      or threat ~= nil and threat.strength > least and world.distance(threat, world.home) <= LEASH
+end
+local function guard_wanted(): number
+   if out and not alarmed() then
+      return 0
+   end
+   return math.max(strategy.guard_least, strategy.guard_share * sight.own)
+end
+
 -- New squads and loose soldiers join a force.
 local function assign(
    guard: Force,
@@ -280,18 +341,19 @@ local function assign(
          by_unit[id] = f
       end
    end
-   local wanted = math.max(strategy.guard_least, strategy.guard_share * sight.own)
+   local wanted = guard_wanted()
    local guard_strength = guard.strength
-   local field = if main.count == 0 or world.distance(main.center, main.rally) <= REJOIN
+   local field = if main.count == 0
+         or main.state == "hold" and world.distance(main.center, main.rally) <= REJOIN
       then main
       else reserve
    -- While a block walks to the army the newly made wait where they were
    -- made, to gather into the next block, not to trail it one by one.
    local reserve_goal = reserve.goal
+   -- So do they while the reserve is out at an ally's.
    local held_back = field == reserve
       and reserve.count > 0
-      and reserve_goal ~= nil
-      and reserve_goal.key == "join"
+      and (relief_out or reserve_goal ~= nil and reserve_goal.key == "join")
    local home_land = world.landmass(world.home)
    -- Only an enemy's landmass or the landing's own counts as landed on: a
    -- coarse cell by the shore reads as water, and a pocket walled in by
@@ -380,8 +442,10 @@ local function assign(
          end
          -- Only what stands near home fills the guard: one far off (back
          -- from a post or a detachment) would pull the guard out to it.
-         local into = if guard_strength < wanted and world.distance(unit, world.home) <= LEASH
-            then guard
+         local before = by_unit[unit.id]
+         local into = if before and before.job == "order"
+            then before
+            elseif guard_strength < wanted and world.distance(unit, world.home) <= LEASH then guard
             else field
          if into == reserve and held_back then
             return
@@ -454,7 +518,7 @@ local function balance(guard: Force, main: Force)
    if world.seconds - balanced < BALANCE_SECONDS then
       return
    end
-   local wanted = math.max(strategy.guard_least, strategy.guard_share * sight.own)
+   local wanted = guard_wanted()
    -- The newest squad moves: the highest id is the last formed.
    local function newest(from: Force): number?
       local best: number?
@@ -561,10 +625,36 @@ local function raiders(main: Force, riders: Force)
    end
 end
 
+-- Whether two forces stand too far from each other to be made one. An army
+-- far out and the guard made one at the town's alarm were halves at the two
+-- ends of the map, and a string of soldiers between them.
+local APART = 60
+local function apart(one: Force, other: Force): boolean
+   return one.count > 0
+      and other.count > 0
+      and world.distance(one.center, other.center) > APART
+end
+
 -- The reserve: new soldiers gather at the rally and join the main army as
 -- one body, never one squad at a time across the map.
 -- The reserve's squads and loose soldiers join the main army.
 local function merge_reserve(main: Force, reserve: Force)
+   -- Soldiers out at an ally's walk back first: merged from there, the
+   -- army's middle lay between the two towns.
+   if
+      relief_out
+      and reserve.job == "reserve"
+      and main.count > 0
+      and world.distance(reserve.center, main.center) > REJOIN
+   then
+      return
+   end
+   if apart(main, reserve) then
+      return
+   end
+   if reserve.job == "reserve" then
+      relief_out = false
+   end
    for squad in reserve.squads do
       main.squads[squad] = true
    end
@@ -575,12 +665,73 @@ local function merge_reserve(main: Force, reserve: Force)
    table.clear(reserve.loose)
 end
 
+-- A battle of the armies in the field is fought by every soldier there is:
+-- the guard kept at home stood idle beside a lost battle, and the town
+-- fell after it. While most of the enemy's known strength stands before
+-- the main army and none of it at the town, the guard and the reserve
+-- join the army. New soldiers fill the guard again after it.
+local FIELD_REACH = 60
+local FIELD_SHARE = 0.4
+local FIELD_LEAST = 300
+-- They join as a body, at least this share of the army and no fewer than so
+-- many: sent on one by one as they were trained, soldiers walked singly into
+-- a battle at the enemy's door and died there three to one.
+local FIELD_BODY = 0.2
+local FIELD_BODY_LEAST = 25
+local function all_hands(main: Force, guard: Force, reserve: Force?)
+   if
+      levels.late_share == 0
+      or strategy.stance == "prepare"
+      or main.count == 0
+      or guard.count == 0
+      or picture.intruding > guard.strength * 0.2
+   then
+      return
+   end
+   local threat = sight.threats[1]
+   if threat and world.distance(threat, world.home) <= LEASH then
+      return
+   end
+   local _, before = intel.forces(main.center, FIELD_REACH)
+   if
+      before < FIELD_LEAST
+      or before < main.strength * FIELD_SHARE
+      or world.distance(main.center, world.home) > FIELD_REACH * 3
+   then
+      return
+   end
+   local body = guard.strength
+   local bodies = guard.count
+   if reserve and not (relief_out and relief_goal) then
+      body += reserve.strength
+      bodies += reserve.count
+   end
+   if bodies < FIELD_BODY_LEAST or body < main.strength * FIELD_BODY then
+      return
+   end
+   c3.report("all-hands", { guard = guard.count, main = main.count, enemy = before })
+   if reserve and apart(main, guard) then
+      -- They set out as one block, with the reserve.
+      merge_reserve(reserve, guard)
+      force.aim(guard, nil)
+      return
+   end
+   merge_reserve(main, guard)
+   if reserve and reserve.count > 0 and not (relief_out and relief_goal) then
+      merge_reserve(main, reserve)
+   end
+   force.aim(guard, nil)
+end
+
 local function reinforce(main: Force, reserve: Force)
    -- Before the count: a reserve whose every man storms guns still drives
    -- the storm and ends it.
    local under = fire.directive(reserve)
    if reserve.count == 0 then
       gathering_since = nil
+      if next(reserve.squads) == nil and next(reserve.loose) == nil then
+         relief_out = false
+      end
       force.aim(reserve, nil)
       return
    end
@@ -588,15 +739,39 @@ local function reinforce(main: Force, reserve: Force)
       force.aim(reserve, under)
       return
    end
-   if relief_goal and reserve.state ~= "retreat" and not reserve.held_back.on then
-      force.aim(reserve, relief_goal)
-      return
+   if relief_out and main.count > 0 then
+      local back = world.distance(reserve.center, main.center) > REJOIN
+      if relief_goal and reserve.state ~= "retreat" and not reserve.held_back.on then
+         force.aim(reserve, relief_goal)
+      elseif back then
+         force.aim(reserve, {
+            kind = "hold",
+            key = "join",
+            x = main.center.x,
+            z = main.center.z,
+            why = "back from an ally",
+         })
+      end
+      if relief_goal or back then
+         -- Through a gate of its own wall where the alarm shut them all.
+         local order = reserve.goal
+         if
+            walls.passage == nil
+            and order
+            and walls.inside(order) ~= walls.inside(reserve.center)
+         then
+            walls.passage = { x = reserve.center.x, z = reserve.center.z }
+         end
+         return
+      end
    end
+   local goal_was = reserve.goal and reserve.goal.key
    -- A reserve that outgrew half the army is the army: the main army falls
    -- back on it rather than fight with the smaller half.
    if
       main.count == 0
-      or world.distance(reserve.center, main.center) <= REJOIN
+      or world.distance(reserve.center, main.center)
+         <= (if main.state == "hold" or goal_was == "join" then REJOIN else REJOIN / 2)
       or reserve.strength >= main.strength * OUTGROWN
    then
       merge_reserve(main, reserve)
@@ -622,9 +797,13 @@ local function reinforce(main: Force, reserve: Force)
       local under_fire = main_goal ~= nil and string.sub(main_goal.key, 1, 5) == "fire:"
          or fire.covered(main.center, 0)
       local waited = world.seconds - since
+      local bodies = foot + horse
       joining = main.state ~= "retreat"
          and not under_fire
-         and (foot >= BLOCK_FOOT or horse >= BLOCK_HORSE or waited >= BLOCK_SECONDS)
+         and (
+            (foot >= BLOCK_FOOT or horse >= BLOCK_HORSE) and bodies >= main.count * BLOCK_SHARE
+            or waited >= BLOCK_SECONDS * 2 and bodies >= BLOCK_LEAST
+         )
       if joining then
          c3.report("reinforce", {
             foot = foot,
@@ -635,6 +814,14 @@ local function reinforce(main: Force, reserve: Force)
             z = math.round(reserve.center.z),
          })
       end
+   end
+   -- It waits right before the guard, one crowd with it.
+   local wait = main.rally
+   local guard = forces.by_job.guard
+   if guard and guard.count > 0 and world.distance(guard.rally, main.rally) <= LEASH then
+      local on = layout.toward(guard.rally, main.rally, { x = 0, z = 1 })
+      local before = layout.depth(reserve.parts) + BODY_GAP
+      wait = world.ground { x = guard.rally.x + on.x * before, z = guard.rally.z + on.z * before }
    end
    if joining and main.state ~= "retreat" then
       force.aim(reserve, {
@@ -648,8 +835,8 @@ local function reinforce(main: Force, reserve: Force)
       force.aim(reserve, {
          kind = "hold",
          key = "rally",
-         x = main.rally.x,
-         z = main.rally.z,
+         x = wait.x,
+         z = wait.z,
          why = "waiting for more",
       })
    end
@@ -1325,6 +1512,12 @@ local SHELTER_HOLD = 30
 local SHELTER_REACH = 150
 local SHELTER: switch.Timing = { leave_after = SHELTER_HOLD }
 local shelter_switch = switch.new()
+-- With a closed front to stand behind, the army goes out to meet an enemy
+-- before it only with these odds, and once inside only with better: met in
+-- the field by the wall, an army of even strength fought half in and half
+-- out of its own gate.
+local HOLD_ODDS = 1.15
+local SORTIE_ODDS = 1.4
 local sheltered = false
 -- Behind the wall, it stands this far inside it.
 local INSIDE_WALL = 6
@@ -1336,14 +1529,14 @@ local function walled(): boolean
 end
 
 -- The point in the field before the front, towards a point or else the
--- nearest enemy: past the front's corner, the front's furthest point from
--- home, so outside it whichever way it lies.
+-- nearest enemy: past the front where it is crossed on the way there.
 local function field_point(toward: Point?): Point
-   local far = walls.radius + FIELD_OUT
-   if toward == nil then
-      return ahead(far)
+   local target = toward or nearest_enemy_start()
+   if target == nil then
+      return ahead(walls.radius + FIELD_OUT)
    end
-   local facing = layout.toward(world.home, toward)
+   local facing = layout.toward(world.home, target)
+   local far = walls.exit(facing) + FIELD_OUT
    return world.ground { x = world.home.x + facing.x * far, z = world.home.z + facing.z * far }
 end
 
@@ -1352,7 +1545,12 @@ local function pressing(): (number, sight.Group?)
    local land = world.landmass(world.home)
    local total, nearest: sight.Group?, least = 0, nil, math.huge
    for _, group in sight.groups do
-      if group.landmass ~= land or walls.inside(group) or not intel.home_half(group) then
+      if
+         group.landmass ~= land
+         or walls.inside(group)
+         or not intel.home_half(group)
+         or not world.at_door(group)
+      then
          continue
       end
       local far = world.distance(group, world.home) - walls.radius
@@ -1389,8 +1587,8 @@ local function shelter(main: Force): sight.Group?
    if
       switch.step(
          shelter_switch,
-         enemy > 0 and odds < levels.press or beaten,
-         enemy == 0 or odds >= levels.strike,
+         enemy > 0 and odds < math.max(levels.press, HOLD_ODDS) or beaten,
+         enemy == 0 or odds >= math.max(levels.strike, SORTIE_ODDS),
          SHELTER
       )
    then
@@ -1445,6 +1643,9 @@ end
 -- it whatever it was sent to, fighting nothing on the way: the zero leash
 -- keeps it from a fight, and one already begun ends in a fall back to the
 -- rally inside the gate.
+-- An army bound outside keeps the gates open until it is so far beyond the
+-- wall.
+local SORTIE_REACH = 60
 local function aim_main(main: Force, goal: Goal?)
    if sheltered and goal and not walls.inside(main.center) then
       local gate = gate_inside(main.center)
@@ -1459,6 +1660,17 @@ local function aim_main(main: Force, goal: Goal?)
             why = "falling back through the gate",
          }
       end
+   end
+   walls.sortie = if goal ~= nil
+         and main.count > 0
+         and main.state ~= "retreat"
+         and not walls.inside(goal)
+         and world.distance(main.center, world.home) <= walls.radius + SORTIE_REACH
+      then { x = main.center.x, z = main.center.z }
+      else nil
+   walls.passage = nil
+   if goal and main.count > 0 and walls.inside(goal) ~= walls.inside(main.center) then
+      walls.passage = { x = main.center.x, z = main.center.z }
    end
    force.aim(main, goal)
 end
@@ -1493,7 +1705,11 @@ local function approaching_mass(): sight.Group?
    local land = world.landmass(home)
    local best: sight.Group?, nearest = nil, math.huge
    for _, group in sight.groups do
-      if group.landmass ~= land or group.confidence < MASS_CONFIDENCE then
+      if
+         group.landmass ~= land
+         or group.confidence < MASS_CONFIDENCE
+         or not world.at_door(group)
+      then
          continue
       end
       if group.strength * group.confidence < math.max(MASS_LEAST, sight.own * MASS_SHARE) then
@@ -1512,25 +1728,36 @@ local function approaching_mass(): sight.Group?
    return best
 end
 
--- Commit the smallest intact force that can turn the fight in time.
--- If neither can make it, the raiders can pressure that enemy's economy
--- within the usual risk gates, without recalling an army already fighting.
-local function help_ally(main: Force): boolean
+-- Half of all soldiers go to an ally losing badly while this seat has no
+-- fight of its own: the reserve, and squads of the main army to make it up.
+-- The other half stays at home. Once his town is clear they come back.
+local RECALL_ODDS = 0.7
+local function help_ally(main: Force, reserve: Force)
+   local _, before = intel.forces(main.center, FIGHT_REACH)
+   if main.count > 0 and before >= main.strength * FIGHT_SHARE then
+      fought_at = world.seconds
+   end
    local call = relief.call
+   local losing = relief.losing
+   if losing and not relief_out and world.seconds - relief_said >= RELIEF_SAY then
+      relief_said = world.seconds
+      c3.report("ally-losing", {
+         ally = losing.ally,
+         enemy = math.round(losing.strength),
+         defending = math.round(losing.defending),
+         free = call ~= nil,
+         own = math.round(sight.own),
+         main = math.round(main.strength),
+         before = math.round(before),
+         state = main.state :: string,
+         goal = if main.goal then main.goal.key else "",
+         intruding = math.round(picture.intruding),
+         sheltered = sheltered,
+      })
+   end
    if not call then
       helping = 0
-      return false
-   end
-   local reserve = forces.by_job.reserve
-   local send_reserve = reserve ~= nil
-      and reserve.strength <= sight.own * RELIEF_SHARE
-      and relief.can_send(call, reserve)
-   if
-      not send_reserve
-      and ((main.state == "engage" and helping ~= call.ally) or not relief.can_send(call, main))
-   then
-      helping = 0
-      return false
+      return
    end
    local goal: Goal = {
       kind = "attack",
@@ -1539,26 +1766,443 @@ local function help_ally(main: Force): boolean
       z = call.point.z,
       why = "helping an ally",
    }
-   local job = if send_reserve then -call.ally else call.ally
-   if helping ~= job then
-      local eta = if send_reserve then call.reserve_eta else call.eta
-      c3.report("ally-help", {
+   if relief_out then
+      helping = call.ally
+      relief_goal = goal
+      return
+   end
+   if world.seconds - relief_asked < RELIEF_AGAIN then
+      return
+   end
+   local own = main.goal
+   if
+      main.count == 0
+      or world.seconds - fought_at < FREE_SECONDS
+      or main.state == "retreat"
+      or main.held_back.on
+      or own and (string.sub(own.key, 1, 6) == "siege:" or string.sub(own.key, 1, 7) == "breach:")
+   then
+      return
+   end
+   relief_asked = world.seconds
+   local ordered = forces.by_job.order
+   local wanted = (#world.soldiers - (if ordered then ordered.count else 0)) * RELIEF_SHARE
+   local eta = relief.arrival(main, call.point)
+   if
+      wanted < RELIEF_LEAST
+      or eta == nil
+      or eta > RELIEF_WALK
+      or sight.own * RELIEF_SHARE + call.defending < call.strength * RELIEF_ODDS
+   then
+      c3.report("ally-lost", {
          ally = call.ally,
          enemy = math.round(call.strength),
-         need = math.round(call.need),
-         reserve = send_reserve,
-         eta = math.round(eta :: number),
-         window = math.round(call.deadline),
+         defending = math.round(call.defending),
+         own = math.round(sight.own),
+         eta = if eta then math.round(eta) else -1,
+      })
+      return
+   end
+   -- Squads go whole; guns stay at home.
+   local sent = reserve.count
+   local sizes: { [number]: number } = {}
+   for _, unit in main.units do
+      local fact = world.fact(unit)
+      if fact and fact.artillery then
+         continue
+      end
+      local squad = unit.squad_id
+      if squad ~= 0 and main.squads[squad] then
+         sizes[squad] = (sizes[squad] or 0) + 1
+      elseif main.loose[unit.id] and sent < wanted then
+         main.loose[unit.id] = nil
+         reserve.loose[unit.id] = true
+         sent += 1
+      end
+   end
+   for squad, size in sizes do
+      if sent + size * 0.5 <= wanted then
+         main.squads[squad] = nil
+         reserve.squads[squad] = true
+         sent += size
+      end
+   end
+   -- The men who left are no losses of the fight it is in.
+   main.engaged_with *= math.max(0, 1 - (sent - reserve.count) / main.count)
+   relief_out = true
+   helping = call.ally
+   relief_goal = goal
+   c3.report("ally-help", {
+      ally = call.ally,
+      attacker = call.attacker,
+      enemy = math.round(call.strength),
+      defending = math.round(call.defending),
+      sent = sent,
+      of = #world.soldiers,
+      eta = math.round(eta),
+   })
+end
+
+-- Members of one force go over to another: squads whole, the nearest to a
+-- point first, until it has so many.
+local function hand_over(from: Force, to: Force, near: Point, had: number, wanted: number): number
+   type Group = { squad: number?, unit: number?, size: number, x: number, z: number }
+   local groups: { Group } = {}
+   local by_squad: { [number]: Group } = {}
+   for _, unit in from.units do
+      local fact = world.fact(unit)
+      if fact and fact.artillery then
+         continue
+      end
+      local squad = unit.squad_id
+      if squad ~= 0 and from.squads[squad] then
+         local group = by_squad[squad]
+         if group then
+            group.size += 1
+            group.x += unit.x
+            group.z += unit.z
+         else
+            group = { squad = squad, size = 1, x = unit.x, z = unit.z }
+            by_squad[squad] = group
+            groups[#groups + 1] = group
+         end
+      elseif from.loose[unit.id] then
+         groups[#groups + 1] = { unit = unit.id, size = 1, x = unit.x, z = unit.z }
+      end
+   end
+   local far: { [Group]: number } = {}
+   for _, group in groups do
+      far[group] = world.distance({ x = group.x / group.size, z = group.z / group.size }, near)
+   end
+   table.sort(groups, function(a: Group, b: Group): boolean
+      return far[a] < far[b]
+   end)
+   local sent = had
+   for _, group in groups do
+      -- A squad larger than what is wanted goes all the same while less than
+      -- half of that is together: passed over, nobody went.
+      if sent >= wanted or sent + group.size * 0.5 > wanted and sent * 2 >= wanted then
+         continue
+      end
+      local squad, unit = group.squad, group.unit
+      if squad then
+         from.squads[squad] = nil
+         to.squads[squad] = true
+      elseif unit then
+         from.loose[unit] = nil
+         to.loose[unit] = true
+         -- No post or party takes a man off an order.
+         units.release(unit)
+         units.claim(TASK, "war", unit)
+      end
+      sent += group.size
+   end
+   -- The men who left are no losses of the fight it is in.
+   from.engaged_with *= math.max(0, 1 - (sent - had) / math.max(1, from.count))
+   return sent
+end
+
+-- Whole squads rarely make up a share exactly. What is still short is made
+-- up by the smallest squad that covers it, unless that is far too many.
+local ORDER_SHORT = 0.05
+local ORDER_OVER = 1.5
+local function fill_up(sources: { Force }, to: Force, had: number, wanted: number): number
+   if wanted - had <= wanted * ORDER_SHORT then
+      return had
+   end
+   local best: Force?, best_squad, best_size = nil, 0, math.huge
+   for _, from in sources do
+      local sizes: { [number]: number } = {}
+      for _, unit in from.units do
+         local squad = unit.squad_id
+         local fact = world.fact(unit)
+         if squad ~= 0 and from.squads[squad] and not (fact and fact.artillery) then
+            sizes[squad] = (sizes[squad] or 0) + 1
+         end
+      end
+      for squad, size in sizes do
+         if had + size >= wanted and had + size <= wanted * ORDER_OVER and size < best_size then
+            best, best_squad, best_size = from, squad, size
+         end
+      end
+   end
+   if best then
+      best.squads[best_squad] = nil
+      to.squads[best_squad] = true
+      best.engaged_with *= math.max(0, 1 - best_size / math.max(1, best.count))
+      return had + best_size
+   end
+   return had
+end
+
+-- The foot that waits to be formed into squads is in no force yet. An
+-- order takes it too: early on it is all the soldiers there are.
+local function call_up(to: Force, near: Point, had: number, wanted: number): number
+   local land = world.landmass(near)
+   local waiting: { Entity } = {}
+   for _, unit in world.soldiers do
+      if
+         unit.squad_id == 0
+         and unit.can_receive_orders
+         and squads.waits(unit.id)
+         and world.landmass(unit) == land
+      then
+         waiting[#waiting + 1] = unit
+      end
+   end
+   table.sort(waiting, function(a: Entity, b: Entity): boolean
+      return world.distance(a, near) < world.distance(b, near)
+   end)
+   for _, unit in waiting do
+      if had >= wanted then
+         break
+      end
+      -- Officers and drummers are held at the same rank and stay.
+      if units.claim(TASK, "war", unit.id) then
+         to.loose[unit.id] = true
+         had += 1
+      end
+   end
+   return had
+end
+
+-- The foot at the muster near the army goes with it when it sets out, and is
+-- given back when the attack is over.
+local called: { [number]: boolean } = {}
+local out_said = -math.huge
+local function everyone(main: Force, guard: Force, reserve: Force)
+   out = offensive(main.goal)
+      and main.count > 0
+      and main.state ~= "retreat"
+      and not main.held_back.on
+      and (strategy.stance == "press" or strategy.stance == "attack")
+   if not out then
+      -- Never from afar: they would walk home one by one.
+      if main.count > 0 and world.distance(main.center, world.home) > LEASH * 1.5 then
+         return
+      end
+      for id in called do
+         if main.loose[id] then
+            main.loose[id] = nil
+            units.release(id)
+         end
+      end
+      table.clear(called)
+      return
+   end
+   if alarmed() or relief_out then
+      return
+   end
+   local had, guards, waiting = main.count, guard.count, 0
+   if guard.count > 0 then
+      -- Behind an army already far out it follows as one block.
+      merge_reserve(if apart(main, guard) then reserve else main, guard)
+      force.aim(guard, nil)
+   end
+   if reserve.count > 0 and not apart(main, reserve) then
+      merge_reserve(main, reserve)
+   end
+   if world.distance(main.center, world.home) <= LEASH * 1.5 then
+      local before = table.clone(main.loose)
+      waiting = call_up(main, main.center, 0, math.huge)
+      for id in main.loose do
+         if not before[id] then
+            called[id] = true
+         end
+      end
+   end
+   if guards + waiting > 0 and world.seconds - out_said >= 20 then
+      out_said = world.seconds
+      c3.report("all-out", {
+         main = had,
+         guard = guards,
+         reserve = reserve.count,
+         waiting = waiting,
+         of = #world.soldiers,
       })
    end
-   helping = job
-   if send_reserve then
-      relief_goal = goal
+end
+
+-- The seat may answer a mark with every soldier: when it has no attack of
+-- its own on, or the share is too few for the enemy there and all of them
+-- are enough. Never while its town is in danger.
+local ORDER_SPARE = 1.5
+local sent_all = false
+local function all_in(main: Force, guard: Force, reserve: Force, sent: Force, order: wishes.Order): boolean
+   if order.kind == "home" or strategy.stance == "prepare" or alarmed() or approaching_mass() then
       return false
    end
-   head.preempt "main"
-   aim_main(main, goal)
-   return true
+   local all = main.strength + guard.strength + reserve.strength + sent.strength
+   local enemy = sight.defence(order)
+   if enemy > all then
+      return false
+   end
+   if enemy > 0 and all * ORDER_SHARE < enemy * ORDER_SPARE then
+      return true
+   end
+   return order.kind == "attack" and not offensive(main.goal)
+end
+
+-- So many of an order's soldiers, the nearest home first, are the seat's own
+-- again. Far from the army they walk home as the reserve.
+local function send_back(sent: Force, main: Force, reserve: Force, back: number, why: string)
+   local into = if apart(main, sent) then reserve else main
+   local before = table.clone(into.loose)
+   local went = hand_over(sent, into, world.home, 0, back)
+   for id in into.loose do
+      if not before[id] then
+         units.release(id)
+         units.claim(TASK, RANK, id)
+      end
+   end
+   c3.report("wish-recall", { back = went, of = sent.count, why = why })
+end
+
+-- What an allied player asked for is done at once by a force of its own, 40
+-- of every 100 soldiers at the least, whatever the seat is at; the seat
+-- leads the rest.
+local function obey(main: Force, guard: Force, reserve: Force, sent: Force)
+   sent.rally = main.rally
+   local order = wishes.order
+   -- Those beyond the share come home when the town is in danger.
+   if sent_all and (sent.count == 0 or order == nil) then
+      sent_all = false
+   elseif
+      sent_all
+      and (approaching_mass() ~= nil or picture.intruding >= math.max(1, sight.own * OUT_THREAT))
+   then
+      sent_all = false
+      send_back(sent, main, reserve, math.floor(sent.count * (1 - ORDER_SHARE)), "the town is in danger")
+   end
+   if order and not order.begun and wishes.ready(#world.soldiers) then
+      sent_all = all_in(main, guard, reserve, sent, order)
+      local wanted = wishes.party(#world.soldiers, if sent_all then 1 else ORDER_SHARE)
+      -- The whole army sent by the mark before is not kept by this one.
+      -- Who stays with it was the nearest the enemy: it walks off first.
+      local trimmed = not sent_all and sent.count > wanted * 1.25
+      if trimmed then
+         send_back(sent, main, reserve, sent.count - wanted, "more than the order needs")
+      end
+      local had = sent.count
+      local from = if main.count > 0 then main else guard
+      -- A party already out that is too few now: the army sends a full one
+      -- in its place, which walks as one body, and the old one is the seat's
+      -- again. Only a party much nearer the mark is made up instead.
+      local sources = { main, reserve, guard }
+      local replaced = false
+      if
+         had > 0
+         and had < wanted * (1 - ORDER_SHORT)
+         and order.kind ~= "home"
+         and main.count >= wanted
+         and world.distance(sent.center, main.center) > REJOIN * 2
+         and world.distance(main.center, order) <= world.distance(sent.center, order) + APART
+      then
+         send_back(sent, main, reserve, had, "a full party goes in its place")
+         had, replaced = 0, true
+         -- Not the ones just sent back.
+         sources = { main, guard }
+      end
+      -- Else it is made up from the army.
+      if had < wanted and (had < wanted * 0.5 or order.kind ~= "home") then
+         local near = if had >= wanted * 0.5 then sent.center else from.center
+         for _, source in sources do
+            if had < wanted and source.count > 0 then
+               had = hand_over(source, sent, near, had, wanted)
+            end
+         end
+         if had < wanted then
+            had = call_up(sent, if from.count > 0 then near else world.home, had, wanted)
+         end
+         had = fill_up(sources, sent, had, wanted)
+      end
+      -- Nobody could be spared this moment: the order waits, never ends so.
+      if had == 0 then
+         wishes.wait()
+         return
+      end
+      wishes.begin(had, #world.soldiers, trimmed or replaced or main.state == "engage" or sent.state == "engage")
+      -- Out of what it was at: it forms where most of it stands.
+      sent.ordered, sent.anchor, sent.route, sent.staged = nil, nil, nil, nil
+      table.clear(sent.sent)
+      sent.state, sent.since, sent.why = "hold", world.seconds, "an ally's order"
+      sent.goal = nil
+      return
+   end
+   if sent.count == 0 then
+      wishes.gone()
+      return
+   end
+   local wish = wishes.goal(sent)
+   if wish and order then
+      local key = order.key
+      if order.kind == "attack" then
+         wish = breach.apart(sent, wish, key)
+      elseif wish.kind == "attack" and breach.walled(sent, wish, key) then
+         wish = {
+            kind = "hold",
+            key = key,
+            x = order.x,
+            z = order.z,
+            why = "an ally asked to hold here",
+         }
+      end
+      force.aim(sent, wish)
+      return
+   end
+   -- Done: back to the army, and one with it again.
+   if main.count == 0 or world.distance(sent.center, main.center) <= REJOIN then
+      for id in sent.loose do
+         units.release(id)
+         units.claim(TASK, RANK, id)
+      end
+      merge_reserve(main, sent)
+      return
+   end
+   force.aim(sent, {
+      kind = "hold",
+      key = "join",
+      x = main.center.x,
+      z = main.center.z,
+      why = "back from an ally's order",
+   })
+end
+
+-- Soldiers far behind an army that is out gather into the next block with
+-- the new ones, and go to it with them.
+local function strays(main: Force, reserve: Force)
+   local goal = reserve.goal
+   if
+      relief_out
+      or main.state == "retreat"
+      or main.count < BLOCK_FOOT
+      or goal ~= nil and goal.key == "join"
+      or world.distance(main.center, main.rally) <= REJOIN
+   then
+      return
+   end
+   local far: { [number]: { near: number, size: number } } = {}
+   local out = world.distance(main.center, world.home)
+   local stray = if main.state == "engage" then APART else STRAY
+   for _, unit in main.units do
+      local away = world.distance(unit, main.center) > stray and world.distance(unit, world.home) < out
+      local squad = unit.squad_id
+      if squad ~= 0 and main.squads[squad] then
+         local group = far[squad] or { near = 0, size = 0 }
+         far[squad] = group
+         group.size += 1
+         group.near += if away then 0 else 1
+      elseif away and main.loose[unit.id] then
+         main.loose[unit.id] = nil
+         reserve.loose[unit.id] = true
+      end
+   end
+   for squad, group in far do
+      if group.near == 0 then
+         main.squads[squad] = nil
+         reserve.squads[squad] = true
+      end
+   end
 end
 
 -- Everything at home becomes one body: the guard and the reserve join the
@@ -1615,18 +2259,10 @@ local function concentrate(
    forces.defence = point
    for _, other in { guard, forces.by_job.reserve } do
       if other and other.count > 0 then
-         for squad in other.squads do
-            main.squads[squad] = true
-         end
-         for id in other.loose do
-            main.loose[id] = true
-         end
-         table.clear(other.squads)
-         table.clear(other.loose)
+         merge_reserve(main, other)
       end
    end
-   force.aim(guard, nil)
-   aim_main(main, {
+   local defence: Goal = {
       kind = if inside then "attack" else "hold",
       key = "defence",
       x = point.x,
@@ -1634,7 +2270,10 @@ local function concentrate(
       facing = toward,
       leash = leash,
       why = why,
-   })
+   }
+   -- What is at home meets them while the army is on its way back.
+   force.aim(guard, if apart(main, guard) then table.clone(defence) else nil)
+   aim_main(main, defence)
 end
 
 -- The goal that finishes a beaten enemy, if one is beaten.
@@ -1743,7 +2382,41 @@ local function needs_army(guard: Force, strength: number, hits: boolean): boolea
    if strength * GUARD_ODDS <= guard.strength then
       return false
    end
+   if out and strength < sight.own * OUT_THREAT then
+      return false
+   end
    return hits or strength >= math.min(40, sight.own * 0.1)
+end
+
+-- An army this many times stronger than its enemy ends him at his town and
+-- leaves the parties at its own door, under this share of it, to the guard:
+-- called home by each of them, an army four times as strong walked round its
+-- town for nine minutes and bled there.
+local COUNTER_ODDS = 1.8
+local COUNTER_THREAT = 0.35
+local COUNTER_KEPT = 0.6
+local COUNTER_SECONDS = 45
+local countering_at = -math.huge
+local function countering(main: Force, mass: number): boolean
+   if
+      levels.late_share == 0
+      or world.economy.peace
+      or sheltered
+      or strategy.stance ~= "attack"
+      or main.count == 0
+      or main.state == "retreat"
+   then
+      return false
+   end
+   local at_home = math.max(mass, picture.intruding)
+   if sight.own >= sight.enemy * COUNTER_ODDS and at_home < main.strength * COUNTER_THREAT then
+      if world.seconds - countering_at > COUNTER_SECONDS then
+         c3.report("counter", { own = math.round(sight.own), enemy = math.round(sight.enemy), at_home = math.round(at_home) })
+      end
+      countering_at = world.seconds
+      return true
+   end
+   return world.seconds - countering_at <= COUNTER_SECONDS and at_home < main.strength * COUNTER_KEPT
 end
 
 local function goals(guard: Force, main: Force)
@@ -1766,7 +2439,10 @@ local function goals(guard: Force, main: Force)
       intruder = nil
    end
    local attack_intruder = intruder ~= nil and (not sheltered or inside ~= nil)
-   local mass = if not intruder then approaching_mass() else nil
+   -- Where a border is close the army waits out the peace in the middle of
+   -- its own ground: neighbours that gather on theirs are no attack.
+   local heart = world.heart()
+   local mass = if not intruder and not heart then approaching_mass() else nil
    local enemy = inside or intruder or mass or nearest_enemy_start() or sight.threats[1]
    local home = world.home
    local facing = if enemy then layout.toward(world.home, enemy) else { x = 0, z = 1 }
@@ -1783,6 +2459,23 @@ local function goals(guard: Force, main: Force)
    local post = rally(GUARD_AHEAD, "post")
    guard.rally = post
    main.rally = rally(RALLY_AHEAD, "rally")
+   if heart then
+      local middle = fire.safe(world.ground(heart), "rally", nil, enemy)
+      post, guard.rally, main.rally = middle, middle, middle
+   end
+   -- While the army is in camp by the town the guard stands right behind it.
+   local camp_goal = main.goal
+   if
+      camp_goal
+      and string.sub(camp_goal.key, 1, 5) == "camp:"
+      and main.count > 0
+      and world.distance(camp_goal, home) <= LEASH
+   then
+      local on = camp_goal.facing or facing
+      local back = layout.depth(main.parts) + BODY_GAP
+      post = world.ground { x = camp_goal.x - on.x * back, z = camp_goal.z - on.z * back }
+      guard.rally = post
+   end
    -- Before a closed front the army falls back behind the wall: from the
    -- field inside the gate nearest it, and inside, behind the wall facing
    -- the enemy nearest. A rally in the field drew a beaten army back into
@@ -1792,7 +2485,10 @@ local function goals(guard: Force, main: Force)
       main.rally = gate or walls.behind(pressed or field_point(nil), INSIDE_WALL) or main.rally
    end
 
-   if intruder or mass then
+   local counter = inside == nil and countering(main, if mass then mass.strength else 0)
+   if counter then
+      forces.defence = nil
+   elseif intruder or mass then
       defended_at = world.seconds
    end
    -- A main army losing men to the guns stops walking into their fire,
@@ -1804,7 +2500,7 @@ local function goals(guard: Force, main: Force)
       force.aim(main, under)
       return
    end
-   if intruder or mass or (forces.defence and world.seconds - defended_at < DEFENCE_HOLD) then
+   if not counter and (intruder or mass) or (forces.defence and world.seconds - defended_at < DEFENCE_HOLD) then
       head.preempt "main"
       if intruder then
          concentrate(guard, main, inside or intruder, intruder.force, attack_intruder)
@@ -1859,7 +2555,7 @@ local function goals(guard: Force, main: Force)
       end
    end
 
-   if main_defends then
+   if main_defends and not counter then
       head.preempt "main"
       -- A threat the guard cannot hold is met by everything at home together.
       aim_main(main, threat_goal(main_defends, "the guard needs help", LEASH * 2, true))
@@ -1886,9 +2582,6 @@ local function goals(guard: Force, main: Force)
    if main.state == "retreat" or main.held_back.on then
       head.preempt "main"
       aim_main(main, nil)
-      return
-   end
-   if help_ally(main) then
       return
    end
    local muster = landing.muster(main.count, plan)
@@ -1931,7 +2624,7 @@ local function goals(guard: Force, main: Force)
       -- A breach under way is kept whether the plan waits or looks again:
       -- left on a wait, the army walked back to camp from a half-open wall.
       if not directive then
-         local kept = breach.keep(main)
+         local kept = breach.keep(main, strategy.stance == "build")
          if kept then
             aim_main(main, kept)
             return
@@ -1952,14 +2645,15 @@ local function goals(guard: Force, main: Force)
          end
       end
    end
-   -- Peace forbids harm on their ground, not the walk: the army sets out
-   -- so that it stands near their town as peace ends.
-   if strategy.stance == "prepare" and enemy and world.landmass(enemy) == land then
+   -- In peace whoever is struck on ground not his own dies of the first
+   -- blow: the army sets out so that it stands at the border, on its own
+   -- side of it, as peace ends.
+   if strategy.stance == "prepare" and not heart and enemy and world.landmass(enemy) == land then
       local stage = fire.safe(
-         world.ground {
+         world.ground(world.within_border({
             x = world.home.x + (enemy.x - world.home.x) * PEACE_STAGE,
             z = world.home.z + (enemy.z - world.home.z) * PEACE_STAGE,
-         },
+         }, PEACE_BORDER)),
          "stage"
       )
       if peace_walk == nil then
@@ -2029,9 +2723,20 @@ local function goals(guard: Force, main: Force)
       end
       at = world.ground(at)
    end
+   -- By a close border the field before the wall is the neighbour's: the
+   -- camp stays in the middle of its own ground, behind the wall.
+   local centre = heart or (if walled() then world.centre() else nil)
+   if centre then
+      at = world.ground(centre)
+   end
    at = fire.safe(at, "camp")
    -- Before a closed front the camp is in the field before it, not behind it.
-   if walled() and world.distance(world.home, at) < walls.radius + FIELD_OUT then
+   if
+      not centre
+      and walled()
+      and world.distance(world.home, at)
+         < walls.exit(layout.toward(world.home, at)) + FIELD_OUT
+   then
       at = field_point(nil)
    end
    local why = if strategy.stance == "prepare" then "peace" else "no target it can beat"
@@ -2062,7 +2767,7 @@ function forces.think()
    prune()
    local guard, main, reserve = ensure "guard", ensure "main", ensure "reserve"
    local riders, scouts, ashore = ensure "riders", ensure "scouts", ensure "landing"
-   local transit = ensure "transit"
+   local transit, sent = ensure "transit", ensure "order"
    -- The dead of the guns' fire are counted against the forces they were
    -- in before this think's members are read.
    memory.losses(forces.by_job)
@@ -2102,16 +2807,26 @@ function forces.think()
    local danger = threat
       and world.distance(threat, world.home) <= 120
       and needs_army(guard, threat.strength, threat.hits)
-   relief.review(
-      main,
-      reserve,
-      strategy.stance ~= "prepare"
+   -- The half sent off is called back only when what stayed cannot hold the
+   -- town: by a close border some enemy is always near enough to alarm it,
+   -- and the help turned round every quarter of a minute.
+   local safe = strategy.stance ~= "prepare"
+   if relief_out then
+      safe = safe and picture.intruding <= (guard.strength + main.strength) * RECALL_ODDS
+   else
+      safe = safe
          and not forces.defence
          and not danger
          and not needs_army(guard, picture.intruding, true)
-   )
+   end
+   relief.review(safe)
+   obey(main, guard, reserve, sent)
+   strays(main, reserve)
+   help_ally(main, reserve)
    hold_islands(transit)
    goals(guard, main)
+   everyone(main, guard, reserve)
+   all_hands(main, guard, reserve)
    landing.service()
    -- The guns go back to the army once it is no longer at a siege.
    local goal = main.goal
@@ -2225,6 +2940,9 @@ function forces.load(saved: Saved)
          made.engaged_with, made.staged = mission.engaged_with, mission.staged
          if mission.retreat then
             made.held_back = mission.retreat
+         end
+         if job == "reserve" and made.goal and string.sub(made.goal.key, 1, 5) == "ally:" then
+            relief_out = true
          end
          made.back_from, made.back_reach, made.back_odds =
             mission.back_from, mission.back_reach, mission.back_odds

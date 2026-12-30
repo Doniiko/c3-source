@@ -182,7 +182,9 @@ namespace C3UI.Assets
                 linear: false)
             {
                 name = $"C3 HUD {logicalId}",
-                filterMode = FilterMode.Point,
+                // A picture covers screens of every size; the HUD's art is drawn texel for texel.
+                filterMode = logicalId.StartsWith(Controls.C3Backgrounds.Prefix, StringComparison.OrdinalIgnoreCase)
+                    ? FilterMode.Bilinear : FilterMode.Point,
                 wrapMode = TextureWrapMode.Clamp
             });
             try

@@ -129,6 +129,24 @@ namespace C3Lobby
         public event Action? Kicked;
         public event Action? ControllerChanged;
 
+        // Who should host this open lobby, as the coordinator last compared
+        // its players' computers (C3HostMeter); null before it did.
+        public C3CentralEvent? Advice { get; private set; }
+
+        // The answer to the last AskStrengths; null before one came. An older
+        // coordinator gives none.
+        public C3CentralEvent? Strengths { get; private set; }
+
+        internal void AskStrengths() => socket.Send(new C3CentralRequest("strengths").ToString());
+
+        internal void Probe(int id) => socket.Probe(id);
+
+        internal bool TryTakeRoundTrip(out int milliseconds) => socket.TryTakeRoundTrip(out milliseconds);
+
+        internal void TellComputer(int ping, int jitter, int speed, int threads, int free) =>
+            socket.Send(new C3CentralRequest("computer").Add("ping", ping).Add("jitter", jitter).Add("speed", speed)
+                .Add("threads", threads).Add("free", free).ToString());
+
         // Reconnecting changed; also on a join into a waiting room.
         public event Action? StatusChanged;
         public event Action<string, byte[]>? LobbyReceived;
@@ -383,6 +401,9 @@ namespace C3Lobby
                 return (separator < 0 ? candidate.p2p : candidate.p2p[..separator]) == identity;
             });
 
+        // The room whose match this one goes on with, listed with it; empty for none.
+        public string Continues { get; set; } = string.Empty;
+
         // Host only: what the browser lists.
         // required: the ids of a hosted room's addons that are always on.
         // watchEndpoint: the match server's peer endpoint while external spectating is available.
@@ -412,6 +433,7 @@ namespace C3Lobby
             };
             if (required is { Count: > 0 }) data["required"] = new JArray(required);
             if (spectators) data["watch"] = watchEndpoint;
+            if (Continues.Length != 0) data["continues"] = Continues;
             var request = new JObject
             {
                 ["type"] = "summary",
@@ -645,6 +667,12 @@ namespace C3Lobby
                 case "chat":
                     ChatReceived?.Invoke(message);
                     break;
+                case "advice":
+                    Advice = message;
+                    break;
+                case "strengths":
+                    Strengths = message;
+                    break;
                 case "spectator_request":
                     if (message.requestId.Length != 0)
                         SpectatorRequestReceived?.Invoke(message.requestId, message.nickname);
@@ -702,6 +730,7 @@ namespace C3Lobby
             ownedRoom = You.Length != 0 && You == Host;
             members.Clear();
             members.AddRange(message.members);
+            if (joined || Started) Advice = null;
             if (joined)
                 JoinedRoom?.Invoke();
             else if (oldHost != Host)

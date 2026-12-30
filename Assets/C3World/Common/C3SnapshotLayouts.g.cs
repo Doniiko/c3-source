@@ -1662,6 +1662,69 @@ namespace C3World
                     new("Product", 0, Definition, 1),
                     new("Amount", 4, I32, 1)
                 }),
+                // C3World.C3TreatySystem+SavedTreaty
+                ["treaty"] = new(false, false, new C3SnapshotField[]
+                {
+                    new("FromSide", 0, U64, 1),
+                    new("ToSide", 8, U64, 1),
+                    new("Agreed", 16, U64, 1),
+                    new("Expires", 24, U64, 1),
+                    new("Id", 32, U32, 1),
+                    new("From", 36, U32, 1),
+                    new("To", 40, U32, 1),
+                    new("Minutes", 44, I32, 1),
+                    new("Percent", 48, I32, 1),
+                    new("Amount", 52, I32, 1),
+                    new("Phase", 56, U8, 1),
+                    new("Payer", 57, U8, 1),
+                    new("Resource", 58, U8, 1),
+                    new("TributeHeld", 59, U8, 1),
+                    new("Warned", 60, U8, 1)
+                }),
+                // C3World.C3TreatySystem+SavedEnemies
+                ["treaty-enemies"] = new(false, false, new C3SnapshotField[]
+                {
+                    new("Mask", 0, U64, 1),
+                    new("Treaty", 8, U32, 1),
+                    new("Slot", 12, U32, 1)
+                }),
+                // C3World.C3TreatySystem+SavedMark
+                ["treaty-mark"] = new(false, false, new C3SnapshotField[]
+                {
+                    new("Until", 0, U64, 1),
+                    new("Slot", 8, U32, 1),
+                    new("Traitor", 12, U8, 1)
+                }),
+                // C3World.C3TreatySystem+SavedPot
+                ["treaty-pot"] = new(false, false, new C3SnapshotField[]
+                {
+                    new("Treaty", 0, U32, 1),
+                    new("Slot", 4, U32, 1),
+                    new("Food", 8, I32, 1),
+                    new("Wood", 12, I32, 1),
+                    new("Stone", 16, I32, 1),
+                    new("Gold", 20, I32, 1),
+                    new("Iron", 24, I32, 1),
+                    new("Coal", 28, I32, 1)
+                }),
+                // C3World.C3TreatySystem+SavedStake
+                ["treaty-stake"] = new(false, false, new C3SnapshotField[]
+                {
+                    new("Treaty", 0, U32, 1),
+                    new("Slot", 4, U32, 1),
+                    new("Food", 8, I32, 1),
+                    new("Wood", 12, I32, 1),
+                    new("Stone", 16, I32, 1),
+                    new("Gold", 20, I32, 1),
+                    new("Iron", 24, I32, 1),
+                    new("Coal", 28, I32, 1),
+                    new("Paid", 32, U8, 1)
+                }),
+                // C3World.C3TreatySystem+SavedState
+                ["treaty-state"] = new(false, false, new C3SnapshotField[]
+                {
+                    new("LastId", 0, U32, 1)
+                }),
                 // C3Gameplay.C3Unit
                 ["unit"] = new(false, false, new C3SnapshotField[]
                 {

@@ -7,7 +7,7 @@ local enums: C3Enums = {
   AnimationCycleActionType = { None = 0, Animation = 1, ExecuteState = 2, TrackPoint = 3 },
   AudioBus = { Music = 0, Ambient = 1, Sfx = 2, Interface = 3, Voice = 4 },
   BotCommands = { FormUp = 1, StandGround = 2, Load = 4, Unload = 8, Fill = 16 },
-  BotEventKind = { Made = 1, Finished = 2, Died = 3, Attacked = 4, SeenDying = 5, SlotMet = 6, ArmyAppeared = 7, ArmySplit = 8, ArmyMerged = 9, ArmyLost = 10, ArmyDestroyed = 11, Notice = 12, Refused = 13, Idle = 14, OrderFinished = 15, OrderFailed = 16, MoreOrders = 17, OwnerChanged = 18, FirstSeen = 19, ResearchFinished = 20, SlotResult = 21 },
+  BotEventKind = { Made = 1, Finished = 2, Died = 3, Attacked = 4, SeenDying = 5, SlotMet = 6, ArmyAppeared = 7, ArmySplit = 8, ArmyMerged = 9, ArmyLost = 10, ArmyDestroyed = 11, Notice = 12, Refused = 13, Idle = 14, OrderFinished = 15, OrderFailed = 16, MoreOrders = 17, OwnerChanged = 18, FirstSeen = 19, ResearchFinished = 20, SlotResult = 21, AllyMark = 22 },
   BotFerryState = { None = 0, Sailing = 1, Landing = 2, Moored = 3, Idle = 4, CannotLand = 5 },
   BotObjectClass = { Other = 0, Peasant = 1, Foot = 2, Horse = 3, Artillery = 4, Warship = 5, Ferry = 6, Ship = 7, Building = 8 },
   BotOrderFailure = { CannotReach = 1, TargetGone = 2, SiteBlocked = 3, CannotLand = 4 },

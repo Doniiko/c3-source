@@ -74,6 +74,12 @@ namespace C3World
         private readonly string path;
         private readonly Action release;
         private readonly bool replay;
+        // Only what the match goes on from (C3SaveRequest.Backup): this one
+        // snapshot with its totals, no replay, history or images.
+        private readonly bool backup;
+        // By minimap layer, the last sample at or before the tick that needs
+        // no earlier one (C3MinimapDeltas): a backup starts there.
+        private readonly Dictionary<string, long> minimapStarts = new();
         private readonly long tick, feedEnd, eventsEnd, logEnd, actionsEnd, imagesEnd;
         private readonly C3MatchExportPins pins;
         private readonly Dictionary<long, C3MatchExportPins.Version> versions = new();
@@ -96,9 +102,11 @@ namespace C3World
         // Captured on the recorder's worker in the transaction that wrote the
         // snapshot. No later recorder entry can advance any of these bounds.
         internal C3MatchExportStream(string path, C3MatchContainerWriter source, ulong tick, string name, bool replay,
-            Action release)
+            Action release, bool backup = false)
         {
+            if (replay && backup) throw new ArgumentException("A backup is no replay.", nameof(backup));
             this.path = path;
+            this.backup = backup;
             this.tick = checked((long)tick);
             this.replay = replay;
             this.release = release;
@@ -111,9 +119,21 @@ namespace C3World
             imagesEnd = Max(db, "images", "id");
             long usedPages = db.ScalarLong("PRAGMA page_count") - db.ScalarLong("PRAGMA freelist_count");
             EstimatedBytes = Math.Clamp(usedPages * db.ScalarLong("PRAGMA page_size"), 1, C3MatchFiles.MaximumTransferBytes);
+            if (backup)
+            {
+                EstimatedBytes = Math.Clamp(db.ScalarLong("SELECT coalesce(sum(length(data)),0) FROM snapshot_parts WHERE tick=@p1", this.tick),
+                    1, EstimatedBytes);
+                // The newest first; a sample a delta stands on is a few before it.
+                db.Query("SELECT layer,tick,substr(data,1,4)=X'43334D44' FROM minimap WHERE tick<=@p1 ORDER BY tick DESC LIMIT 64", row =>
+                {
+                    if (row.GetInt64(2) == 0) minimapStarts.TryAdd(row.GetString(0), row.GetInt64(1));
+                }, this.tick);
+            }
 
             C3MatchMeta meta = source.Meta.Clone();
-            meta.name = name;
+            // A backup keeps the name the match has.
+            if (backup) meta.sections = Array.Empty<string>();
+            else meta.name = name;
             meta.finished = true;
             writer = new BinaryWriter(page, Encoding.UTF8, leaveOpen: true);
             writer.Write(Magic);
@@ -137,6 +157,9 @@ namespace C3World
                 Terrain(row, 1);
             }, C3MatchContainer.TerrainPart, this.tick);
             if (!replay) snapshots[this.tick] = false;
+            // The terrain history is the replay's: the snapshot has its own.
+            if (backup)
+                foreach (long at in snapshots.Keys.Where(at => at != this.tick).ToArray()) snapshots.Remove(at);
             snapshotTicks = snapshots.Keys.ToArray();
             var packs = new SortedSet<long>();
             db.Scan("SELECT hash,pack FROM terrain_chunks", row =>
@@ -147,7 +170,10 @@ namespace C3World
             var statistics = new List<long>();
             db.Scan("SELECT DISTINCT statistics.tick FROM statistics LEFT JOIN snapshots s ON s.tick=statistics.tick " +
                 "WHERE statistics.tick<=@p1 AND (@p2 OR statistics.tick=@p1 OR s.kind='map' OR s.tick IS NULL) ORDER BY statistics.tick",
-                row => statistics.Add(row.GetInt64(0)), this.tick, replay);
+                row =>
+                {
+                    if (!backup || row.GetInt64(0) == this.tick) statistics.Add(row.GetInt64(0));
+                }, this.tick, replay);
             statisticsTicks = statistics.ToArray();
             pins = source.ExportPins;
             foreach (long at in snapshotTicks.Concat(statisticsTicks).Distinct())
@@ -247,6 +273,12 @@ namespace C3World
 
         private (string Filter, object[] Values) Filter(string table) => table switch
         {
+            "parts" when backup => ("name NOT LIKE 'replay/%'", Array.Empty<object>()),
+            "replay_feed" or "replay_checkpoints" or "bot_events" or "bot_log" or "actions" or "images" when backup =>
+                ("0", Array.Empty<object>()),
+            "minimap" when backup => minimapStarts.Count == 0
+                ? ("0", Array.Empty<object>())
+                : ("tick<=@p1 AND tick>=@p2", new object[] { tick, minimapStarts.Values.Min() }),
             "replay_feed" => ("seq<@p1 AND first_tick<=@p2", new object[] { feedEnd, tick }),
             "replay_checkpoints" => ("tick<=@p1 AND resume_seq<@p2", new object[] { tick, feedEnd }),
             "minimap" => ("tick<=@p1", new object[] { tick }),
@@ -273,6 +305,7 @@ namespace C3World
         {
             "terrain_chunks" => terrainChunks.Contains(new Guid(row.GetFieldValue<byte[]>(0))),
             "images" => row.IsDBNull(5) || snapshots.ContainsKey(row.GetInt64(5)),
+            "minimap" when backup => minimapStarts.TryGetValue(row.GetString(1), out long start) && row.GetInt64(0) >= start,
             _ => true
         };
 

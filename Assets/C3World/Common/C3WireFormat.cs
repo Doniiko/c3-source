@@ -118,6 +118,9 @@ namespace C3World
         // A player's ping, and what its team gets.
         MatchPingSend = 58,
         MatchPing = 59,
+        // A player's word on a treaty, and what the server tells it of them.
+        MatchTreatySend = 60,
+        MatchTreatyState = 61,
 
         // Server to client, in batches: replication and state on the State
         // channel.

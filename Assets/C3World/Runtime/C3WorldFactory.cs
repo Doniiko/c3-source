@@ -449,7 +449,9 @@ namespace C3World
             float fixedTimestep = 1f / timing.SimulationTicksPerSecond;
             world.MaximumDeltaTime = C3WorldSession.ServerMaximumDeltaTime(
                 timing.SimulationTicksPerSecond, C3MatchSpeeds.RealTime);
-            simulation.RateManager = new C3FixedRateManager(fixedTimestep);
+            var ticks = new C3FixedRateManager(fixedTimestep);
+            simulation.RateManager = ticks;
+            if (world.GetExistingSystemManaged<C3MatchTimeSystem>() is { } matchTime) matchTime.Ticks = ticks;
         }
 
         private static World CreateWorld(

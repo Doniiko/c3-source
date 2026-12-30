@@ -105,17 +105,18 @@ namespace C3World
         public ushort Mutiny;
     }
 
-    // The reserved mercenary player, past the last player slot: mercenaries
+    // The reserved mercenary player, whose slot no country takes: mercenaries
     // that mutiny go over to it. Every world has it as a participant
     // without a team, so it is everyone's enemy, in the colour past the
     // players'. It takes no part in match results and no player controls
-    // it. Its slot and colour are ours, past the 16 players the original's
-    // 12 grew to; its nation is the rules' mercenary nation.
+    // it. Its slot is ours, past the 16 players the original's 12 first grew
+    // to: countries past the 20th take the slots after it
+    // (C3MatchSetup.SlotOf). Its nation is the rules' mercenary nation.
     public static class C3MercenaryPlayer
     {
         public const string Name = "mercenaries";
         public static readonly PlayerSlotId Slot = new(21);
-        public const byte Color = 16;
+        public const byte Color = 25;
 
         public static bool Is(WorldParticipant participant) => participant.SlotId == Slot;
 
@@ -129,7 +130,7 @@ namespace C3World
                 result.Add(participant);
             }
 
-            // The mercenary-only country (C3MatchSetup) and its neutral colour past the 16 player colours.
+            // The mercenary-only country (C3MatchSetup) and its neutral colour past the player colours.
             result.Add(new WorldParticipant(Slot, Name, rules.MercenaryNation, team: 0, color: Color));
             return result;
         }

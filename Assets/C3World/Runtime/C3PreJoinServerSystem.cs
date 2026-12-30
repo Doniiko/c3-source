@@ -31,7 +31,7 @@ namespace C3World
     [UpdateAfter(typeof(C3NetworkTransportSystem))]
     public partial class C3PreJoinServerSystem : SystemBase
     {
-        public const int MaximumConnections = 16;
+        public const int MaximumConnections = C3RosterCodec.MaximumPlayers;
         public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan StatusInterval = TimeSpan.FromSeconds(1);
 

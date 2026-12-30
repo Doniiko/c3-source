@@ -18,15 +18,21 @@ namespace C3World
     public static class C3SpawnAssignment
     {
         // How many start points the players take: one a team when allies
-        // share, a player without a team its own; else one each.
-        public static int Starts(IReadOnlyList<int> teams, C3StartPositions mode) =>
+        // share, a player without a team its own; else one each, up to the
+        // most the map gets (MapParameters.MostStarts), where teammates share
+        // the points past them.
+        public static int Starts(IReadOnlyList<int> teams, C3StartPositions mode, int most) =>
             mode == C3StartPositions.AlliesShare ? teams.Select((team, player) => team == 0 ? -1 - player : team).Distinct().Count()
-                : teams.Count;
+                : Math.Min(teams.Count, most);
 
         // The fewest start points the players can take: one a team when
-        // allies share or the host may stack teammates by hand.
-        public static int Least(IReadOnlyList<int> teams, C3StartPositions mode) =>
-            Starts(teams, mode == C3StartPositions.Manual ? C3StartPositions.AlliesShare : mode);
+        // allies share or the host may stack teammates by hand. More players
+        // than a map has points also need one for every side.
+        public static int Least(IReadOnlyList<int> teams, C3StartPositions mode, int most)
+        {
+            int sides = Starts(teams, C3StartPositions.AlliesShare, most);
+            return mode is C3StartPositions.Manual or C3StartPositions.AlliesShare ? sides : Math.Max(Starts(teams, mode, most), sides);
+        }
 
         // Whether a draw needs the points' positions: teams that share
         // starts spread apart, and allies nearby cluster when a team of two
@@ -38,7 +44,7 @@ namespace C3World
         public static int[] Draw(IReadOnlyList<GeneratorVector2> points, IReadOnlyList<int> teams, int seed,
             C3StartPositions mode)
         {
-            if (Starts(teams, mode) > points.Count) throw new ArgumentException("There are fewer points than players.");
+            if (Least(teams, mode, points.Count) > points.Count) throw new ArgumentException("There are fewer points than players.");
             int[] assignment = new int[teams.Count];
             List<int> free = new();
             for (int i = 0; i < points.Count; i++) free.Add(i);
@@ -80,6 +86,8 @@ namespace C3World
                 return assignment;
             }
 
+            if (teams.Count > points.Count) return Crowded(points, teams, mode, random, free);
+
             // Random starting points with allies nearby: teams of two or more
             // in random order each take neighbouring points, lone and
             // teamless players the rest at random.
@@ -107,6 +115,48 @@ namespace C3World
             }
             foreach (int player in rest)
                 assignment[player] = Take(seed == 0 && mode == C3StartPositions.Random ? 0 : random.Next(free.Count));
+            return assignment;
+        }
+
+        // More players than points: every side takes a point, the points left
+        // go one by one to the team with the most players a point, and a
+        // team's players share its points evenly.
+        private static int[] Crowded(IReadOnlyList<GeneratorVector2> points, IReadOnlyList<int> teams, C3StartPositions mode,
+            Random random, List<int> free)
+        {
+            List<List<int>> sides = Enumerable.Range(0, teams.Count)
+                .GroupBy(player => teams[player] == 0 ? -1 - player : teams[player])
+                .OrderBy(side => side.Key).Select(side => side.ToList()).ToList();
+            int[] held = Enumerable.Repeat(1, sides.Count).ToArray();
+            for (int left = points.Count - sides.Count; left > 0; left--)
+            {
+                int most = 0;
+                for (int side = 1; side < sides.Count; side++)
+                    if (sides[side].Count * held[most] > sides[most].Count * held[side]) most = side;
+                held[most]++;
+            }
+
+            int[] assignment = new int[teams.Count];
+            List<int> order = Enumerable.Range(0, sides.Count).ToList();
+            while (order.Count > 0)
+            {
+                int pick = random.Next(order.Count), side = order[pick];
+                order.RemoveAt(pick);
+                List<int> taken;
+                if (mode == C3StartPositions.AlliesNearby) taken = Neighbours(points, free, held[side], random);
+                else
+                {
+                    taken = new List<int>();
+                    while (taken.Count < held[side])
+                    {
+                        int point = free[random.Next(free.Count)];
+                        if (!taken.Contains(point)) taken.Add(point);
+                    }
+                }
+                foreach (int point in taken) free.Remove(point);
+                for (int member = 0; member < sides[side].Count; member++)
+                    assignment[sides[side][member]] = taken[member % taken.Count];
+            }
             return assignment;
         }
 

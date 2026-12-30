@@ -39,6 +39,7 @@ namespace C3World
             control.UpdateEndGrace();
             control.UpdateReports();
             control.UpdateAutoResume();
+            control.UpdateAutoSpeed();
             control.SendCommandReplies();
         }
     }

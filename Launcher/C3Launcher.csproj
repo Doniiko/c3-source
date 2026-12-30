@@ -28,6 +28,7 @@
     <Compile Include="..\Assets\C3Runtime\Core\C3UserDatabase.cs" Link="Shared\C3UserDatabase.cs" />
     <Compile Include="..\Assets\C3Runtime\Core\C3UserDatabaseSchema.cs" Link="Shared\C3UserDatabaseSchema.cs" />
     <Compile Include="..\Assets\C3Runtime\Core\C3SqliteSettingsStorage.cs" Link="Shared\C3SqliteSettingsStorage.cs" />
+    <Compile Include="..\Assets\C3Runtime\Core\C3ServerPin.cs" Link="Shared\C3ServerPin.cs" />
     <Compile Include="..\Assets\C3Runtime\Core\C3GameLink.cs" Link="Shared\C3GameLink.cs" />
     <Compile Include="..\Assets\C3Runtime\Core\C3GameLinkChannel.cs" Link="Shared\C3GameLinkChannel.cs" />
     <Compile Include="..\Assets\C3Runtime\Core\IC3GameLinkTransport.cs" Link="Shared\IC3GameLinkTransport.cs" />

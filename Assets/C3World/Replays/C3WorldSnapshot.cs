@@ -1261,7 +1261,8 @@ namespace C3World
 
         private static int Add<T>(List<T> table, ReadOnlySpan<T> rows)
         {
-            foreach (T row in rows) table.Add(row);
+            // Whole: a long match keeps megabytes of history, a byte a row.
+            if (rows.Length != 0) table.AddRange(rows.ToArray());
             return rows.Length;
         }
 

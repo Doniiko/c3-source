@@ -118,14 +118,24 @@ namespace C3UI.Screens.Lobby
                 maxLength: C3LobbyState.MaximumGameNameLength);
             C3Input password = Input(form, "password", "@internet.pass", password: true,
                 maxLength: C3LobbyState.MaximumPasswordLength);
+            password.Q<TextField>().textEdition.placeholder = text.Key("ui.multiplayer.password_optional", "optional");
             C3Button create = Confirm(form, "confirm-create", "@menu.btn.createroom");
             create.SetEnabled(!string.IsNullOrWhiteSpace(game.value));
             game.RegisterValueChangedCallback(_ => create.SetEnabled(!string.IsNullOrWhiteSpace(game.value)));
-            create.clicked += () =>
+            void Create()
             {
                 CloseOverlay();
                 CreateRequested?.Invoke(game.value.Trim(), password.value);
-            };
+            }
+            create.clicked += Create;
+            // Enter in either field creates the room.
+            form.RegisterCallback<KeyDownEvent>(evt =>
+            {
+                if (evt.keyCode is not (KeyCode.Return or KeyCode.KeypadEnter) || evt.target is VisualElement pressed &&
+                    (pressed == create || create.Contains(pressed)) || !create.enabledSelf) return;
+                evt.StopPropagation();
+                Create();
+            }, TrickleDown.TrickleDown);
         }
 
         private void JoinSelected()

@@ -109,7 +109,7 @@ namespace C3Presentation
             {
                 C3Addon? copy = C3AddonNeeds.Copy(process.Install, need);
                 IReadOnlyList<C3Addon> versions = registry.Versions(need.Id);
-                string name = C3WorkshopLinks.Name(need.Id, NameOf(process.Install, need), C3TextColors.InkLink);
+                string name = C3WorkshopLinks.Name(need.Id, NameOf(process.Install, need, text), C3TextColors.InkLink);
                 string state = copy != null ? text.Key("ui.addons.needed.installed", "installed")
                     : fetching.Contains(need.Id) ? text.Key("ui.addons.needed.getting", "getting…")
                     : failed.TryGetValue(need.Id, out string? why) ? why
@@ -139,7 +139,7 @@ namespace C3Presentation
             C3AddonNeed need = Unmet()[0];
             return C3LegacyAddons.Item(need.Id) != null
                 ? string.Format(C3TextMarkup.Escape(text.Key("ui.addons.needed.workshop", "Get subscribes to Steam Workshop item {0}.")),
-                    C3WorkshopLinks.Name(need.Id, NameOf(process.Install, need), C3TextColors.InkLink))
+                    C3WorkshopLinks.Name(need.Id, NameOf(process.Install, need, text), C3TextColors.InkLink))
                 : Source(need) is { } source
                     ? C3TextMarkup.Escape(string.Format(text.Key("ui.addons.needed.source", "Get opens {0}."), source))
                     : folder ? C3TextMarkup.Escape(text.Key("ui.addons.needed.folder", "Get opens the Addons folder: put the addon there.")) : null;
@@ -147,19 +147,26 @@ namespace C3Presentation
 
         // An addon as the player knows it: the name of a copy here, else
         // one made of its id.
-        internal static string NameOf(C3GameInstallation install, C3AddonNeed need) =>
-            C3AddonNeeds.Copy(install, need)?.Name ?? install.Addons.Versions(need.Id).FirstOrDefault()?.Name ?? Name(need);
+        internal static string NameOf(C3GameInstallation install, C3AddonNeed need, C3UiText text) =>
+            (C3AddonNeeds.Copy(install, need)?.Name ?? install.Addons.Versions(need.Id).FirstOrDefault()?.Name) is { } name
+                ? text.AddonName(need.Id, name) : Name(need, text);
 
         internal static bool Legacy(C3AddonNeed need) =>
             C3LegacyAddons.Item(need.Id) != null || C3LegacyAddons.Folder(need.Id) != null;
 
-        private static string Name(C3AddonNeed need) =>
-            C3LegacyAddons.Item(need.Id) is { } item ? "Workshop mod " + item.ToString(CultureInfo.InvariantCulture)
+        private static string Name(C3AddonNeed need, C3UiText text) =>
+            C3LegacyAddons.Item(need.Id) is { } item
+                ? text.Key("ui.addons.workshop_mod", "Workshop mod {0}").Replace("{0}", item.ToString(CultureInfo.InvariantCulture))
             : C3LegacyAddons.Folder(need.Id) ?? need.Id;
 
         private string? Source(C3AddonNeed need) =>
             process.Install.Addons.Versions(need.Id).Select(addon => addon.Manifest.Source).FirstOrDefault(source =>
-                !string.IsNullOrWhiteSpace(source));
+                IsPage(source));
+
+        // Only a web page: the addon's author wrote it, and a file or a
+        // program would open just as well.
+        private static bool IsPage(string? source) =>
+            Uri.TryCreate(source, UriKind.Absolute, out Uri? page) && (page.Scheme == Uri.UriSchemeHttp || page.Scheme == Uri.UriSchemeHttps);
 
         // In a room each addon comes from its server, one after another;
         // otherwise Get opens where the first comes from, and the rescan
@@ -211,6 +218,8 @@ namespace C3Presentation
             finally
             {
                 busy = false;
+                // All here: the room goes on without another press.
+                if (!done.Task.IsCompleted && Unmet().Count == 0) Finish(true);
                 if (!done.Task.IsCompleted) Refresh();
             }
         }

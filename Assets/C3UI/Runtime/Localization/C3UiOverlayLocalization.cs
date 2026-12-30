@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using C3Lua;
 using C3Runtime;
 using UnityEngine;
@@ -66,6 +67,18 @@ namespace C3UI.Localization
 
         // The achievements, in the order the Achievements window lists them.
         internal IReadOnlyList<C3AchievementDefinition> Achievements { get; }
+
+        // The messages the player reads that the match, the network and the
+        // files write in English (C3UiText.Refusal), the most exact first. A
+        // final full stop may be there or not: the runtime's own differ.
+        internal IReadOnlyList<(string Key, Regex Pattern)> Problems => problems ??= Own(C3SettingsValues.DefaultLocale)
+            .Where(entry => entry.Key.StartsWith(ProblemPrefix, StringComparison.Ordinal))
+            .OrderByDescending(entry => entry.Value.Length).ThenBy(entry => entry.Key, StringComparer.Ordinal)
+            .Select(entry => (entry.Key, new Regex("^" +
+                Regex.Replace(Regex.Escape(entry.Value.TrimEnd('.')), @"\\\{(\d)}", "(?<p$1>.*?)") + @"\.?$",
+                RegexOptions.CultureInvariant))).ToArray();
+        private IReadOnlyList<(string Key, Regex Pattern)>? problems;
+        internal const string ProblemPrefix = "ui.problem.";
 
         internal string Name(string locale) => Own(locale).TryGetValue(NameKey, out string name) ? name : locale;
 

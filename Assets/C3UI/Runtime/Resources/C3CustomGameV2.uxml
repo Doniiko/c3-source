@@ -5,7 +5,7 @@
     <ui:Style src="C3CustomGameScreen.uss" />
     <ui:Style src="C3LobbyScreens.uss" />
     <ui:Style src="C3CustomGameV2.uss" />
-    <c3:C3Image class="c3-custom-game-v2-artwork" source="hud-material://progressbar1" background-size="Stretch" background-position="0.5,0.5" />
+    <c3:C3Image class="c3-custom-game-v2-artwork" source="hud-material://c3.background.4" background-size="Cover" background-position="0.5,0.5" />
     <c3:C3Modal name="window" class="c3-custom-game-v2" title="@menu.customgame" design-size="1640,1040" show-close="true" style="background-color: transparent;">
         <ui:Label name="download-progress" style="display: none;" />
         <c3:C3Flex name="body" gap="Block" grow="1">

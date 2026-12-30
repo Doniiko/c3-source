@@ -57,6 +57,8 @@ namespace C3UI.Screens.Lobby
         private C3MultiplayerMode mode;
         private IReadOnlyList<C3MultiplayerRoom> rooms = Array.Empty<C3MultiplayerRoom>();
         private List<C3MultiplayerRoom> listed = new();
+        // The rooms came at least once since the mode changed: an empty list is an answer.
+        private bool roomsKnown;
         private C3LobbyRoomScreen? room;
         private bool roomShown;
         // What the player asked for before leaving the room for it.
@@ -153,20 +155,14 @@ namespace C3UI.Screens.Lobby
             communitySlot.Add(community);
             Localize();
             SwitchMode(mode);
-            VisualElement vignette = this.Q("vignette");
-            VisualElement seam = this.Q("seam");
+            C3Image artwork = this.Q<C3Image>("artwork");
+            artwork.Source = C3Backgrounds.Multiplayer;
+            artwork.BackgroundSize = C3BackgroundSize.Cover;
+            artwork.BackgroundPosition = new Vector2(.5f, .5f);
             RegisterCallback<AttachToPanelEvent>(_ =>
             {
                 process.UiScale.Changed += PreferencesChanged;
                 if (presetCancellation == null && presets == C3MatchPresets.None) LoadPresets();
-                // Darker towards the edges, as the design's radial gradient.
-                vignette.style.backgroundImage = C3LoadingScreen.Gradient(64, 64, (u, v) =>
-                {
-                    float distance = new Vector2(u - .5f, v - .5f).magnitude * 2;
-                    return distance < .5f ? Mathf.Lerp(.15f, .45f, distance / .5f) : Mathf.Lerp(.45f, .95f, (distance - .5f) / .5f);
-                });
-                seam.style.backgroundImage = C3LoadingScreen.Gradient(64, 1, (u, _) =>
-                    Mathf.SmoothStep(0, 1, 1 - Mathf.Abs(2 * u - 1)));
                 Fit();
             });
             RegisterCallback<DetachFromPanelEvent>(_ =>
@@ -174,11 +170,6 @@ namespace C3UI.Screens.Lobby
                 process.UiScale.Changed -= PreferencesChanged;
                 presetCancellation?.Cancel();
                 presetCancellation = null;
-                foreach (VisualElement layer in new[] { vignette, seam })
-                {
-                    C3GeneratedObject.Destroy(layer.style.backgroundImage.value.texture);
-                    layer.style.backgroundImage = StyleKeyword.None;
-                }
                 CloseOverlay();
             });
             LoadPresets();
@@ -384,6 +375,7 @@ namespace C3UI.Screens.Lobby
         {
             if (this.Q("connecting").style.display.value == DisplayStyle.Flex) ShowPage();
             rooms = value;
+            roomsKnown = true;
             Refresh();
         }
 
@@ -405,6 +397,8 @@ namespace C3UI.Screens.Lobby
             roomWindow.ShowClose = false;
             roomWindow.CanDismiss = () => false;
             room.WidthFitted += Fit;
+            room.ActionsHost = this.Q("room-actions");
+            this.Q<C3Button>("leave-room").Caption = room.LeavingCloses ? "@customgame.btn.closeroom" : "@customgame.btn.leaveroom";
             workspace.Add(room);
             PresentRoom(true);
         }
@@ -416,6 +410,7 @@ namespace C3UI.Screens.Lobby
             // A room that ends on its own takes the question about leaving it along.
             CloseLeaving();
             room?.RemoveFromHierarchy();
+            this.Q("room-actions").Clear();
             room = null;
             roomKey = null;
             ShowPage();
@@ -438,12 +433,29 @@ namespace C3UI.Screens.Lobby
             roomShown = shown && room != null;
             if (room != null) room.style.display = roomShown ? DisplayStyle.Flex : DisplayStyle.None;
             window.style.display = roomShown ? DisplayStyle.None : DisplayStyle.Flex;
-            this.Q("room-card").style.visibility = room != null ? Visibility.Visible : Visibility.Hidden;
-            this.Q<C3Button>("return-room").Checked = roomShown;
+            ShowNavigation();
             this.Q<Label>("room-name").text = room?.GameName ?? string.Empty;
             this.Q<C3Button>("current-mode").Checked = true;
             this.Q<C3Button>("switch-mode").Checked = false;
             Fit();
+        }
+
+        // The nav panel's buttons for what shows: the room list's, or the
+        // room's own, with the way back to it while the player browses.
+        private void ShowNavigation()
+        {
+            bool browsing = window.style.display.value != DisplayStyle.None;
+            this.Q("browse-actions").style.display = browsing ? DisplayStyle.Flex : DisplayStyle.None;
+            this.Q("room-card").style.display = room != null ? DisplayStyle.Flex : DisplayStyle.None;
+            this.Q("return-room").style.display = roomShown ? DisplayStyle.None : DisplayStyle.Flex;
+            this.Q("room-actions").style.display = roomShown ? DisplayStyle.Flex : DisplayStyle.None;
+            // C3Flex resolves visible children after UI Toolkit applies display changes.
+            schedule.Execute(() =>
+            {
+                this.Q<C3Flex>("nav-groups").Gap = C3Space.Section;
+                this.Q<C3Flex>("room-card").Gap = C3Space.Block;
+                this.Q<C3Flex>("room-actions").Gap = C3Space.Block;
+            });
         }
 
         internal C3OnlineCommunity Community => community;
@@ -493,10 +505,11 @@ namespace C3UI.Screens.Lobby
         {
             ShowPage();
             notice.Hide();
-            foreach (VisualElement part in new[] { this.Q("heading"), this.Q("filters"), table, this.Q("bottom-bar"), communitySlot })
+            foreach (VisualElement part in new[] { this.Q("heading"), this.Q("filters"), table, communitySlot })
                 part.style.display = DisplayStyle.None;
             window.style.display = DisplayStyle.None;
             this.Q("connecting").style.display = DisplayStyle.Flex;
+            ShowNavigation();
             C3UiText.Literal(this.Q<Label>("connection-message"), text);
             this.Q("connection-retry").style.display = retry ? DisplayStyle.Flex : DisplayStyle.None;
         }
@@ -529,6 +542,11 @@ namespace C3UI.Screens.Lobby
             this.Q<Label>("rooms-shown").text = text.Key("ui.multiplayer.rooms_shown", "%shown% of %total% rooms shown")
                 .Replace("%shown%", listed.Count.ToString()).Replace("%total%", rooms.Count.ToString());
             community.ShowRoomCount(rooms.Count);
+            Label empty = this.Q<Label>("rooms-empty");
+            empty.style.display = roomsKnown && listed.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            empty.text = rooms.Count == 0
+                ? text.Key("ui.multiplayer.empty", "No open rooms now. Create your own with the button on the right.")
+                : text.Key("ui.multiplayer.empty_filtered", "The search or the filters hide every room.");
         }
 
         private void PreferencesChanged()
@@ -767,8 +785,6 @@ namespace C3UI.Screens.Lobby
             window.DesignSize = windowSize;
             if (room?.Q<C3Modal>("window") is { } roomWindow)
                 roomWindow.DesignSize = new Vector2(room.FittedWidth ?? windowSize.x, windowSize.y);
-            foreach (C3Image art in this.Query<C3Image>(className: "c3-multiplayer-portrait-art").ToList())
-                art.style.width = contentRect.height * 1920f / 1024;
             communitySlot.style.left = (contentRect.width - ChatWidth * scale) / 2;
             communitySlot.style.scale = new Scale(new Vector2(scale, scale));
         }
@@ -787,6 +803,7 @@ namespace C3UI.Screens.Lobby
             this.Q("refresh").style.display = online ? DisplayStyle.None : DisplayStyle.Flex;
             this.Q("join-ip").style.display = online ? DisplayStyle.None : DisplayStyle.Flex;
             rooms = Array.Empty<C3MultiplayerRoom>();
+            roomsKnown = false;
             ShowStatus(string.Empty);
             ShowPage();
             Refresh();
@@ -865,10 +882,11 @@ namespace C3UI.Screens.Lobby
         private void PresentSignIn(bool waiting, string? error, string? userCode)
         {
             ShowPage();
-            foreach (VisualElement part in new[] { this.Q("heading"), this.Q("filters"), table, this.Q("bottom-bar") })
+            foreach (VisualElement part in new[] { this.Q("heading"), this.Q("filters"), table })
                 part.style.display = DisplayStyle.None;
             window.style.display = DisplayStyle.None;
             this.Q("sign-in").style.display = DisplayStyle.Flex;
+            ShowNavigation();
             // No chat for a player the coordinator has not let in.
             communitySlot.style.display = DisplayStyle.None;
             Label message = this.Q<Label>("sign-in-message");
@@ -902,7 +920,7 @@ namespace C3UI.Screens.Lobby
             CloseOverlay();
             this.Q<C3Button>("current-mode").Checked = true;
             PresentRoom(false);
-            foreach (VisualElement part in new[] { this.Q("heading"), this.Q("filters"), table, this.Q("bottom-bar") })
+            foreach (VisualElement part in new[] { this.Q("heading"), this.Q("filters"), table })
                 part.style.display = DisplayStyle.Flex;
             communitySlot.style.display = mode == C3MultiplayerMode.Online ? DisplayStyle.Flex : DisplayStyle.None;
             schedule.Execute(() => this.Q<C3Flex>("main").Gap = C3Space.Gap);

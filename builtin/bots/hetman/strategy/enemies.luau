@@ -287,7 +287,7 @@ local function town_distance(point: Point, raw: intel.Enemy): number
 end
 
 -- What the enemy faced now is ahead of the others by, in priority.
-local PRIMARY_LEAD = 60
+local PRIMARY_LEAD = 25
 
 local function update_army_position(
    model: EnemyModel,
@@ -540,6 +540,15 @@ local function update_economy_and_weak_points(model: EnemyModel, raw: intel.Enem
    model.eco_ratio = own_eco / math.max(1, eco)
 end
 
+-- After a truce every town has its army, and one by the border is no rush:
+-- a party as strong as most of the own army is.
+local TRUCE_SECONDS = 300
+local TRUCE_SHARE = 0.75
+local function truced(strength: number, own: number): boolean
+   return c3.rules.peace_end_tick / c3.turn().ticks_per_second >= TRUCE_SECONDS
+      and strength < own * TRUCE_SHARE
+end
+
 local function update_profile(model: EnemyModel, raw: intel.Enemy)
    local now = world.seconds
    local own = math.max(1, sight.own)
@@ -558,6 +567,7 @@ local function update_profile(model: EnemyModel, raw: intel.Enemy)
       elseif
          not threat.raid
          and world.minutes <= RUSH_MINUTES
+         and not truced(threat.strength, own)
          and (
             threat.strength >= RUSH_FORCE
             or (threat.strength >= RUSH_MIN_FLOOR and threat.strength >= own * 0.6)
@@ -569,6 +579,7 @@ local function update_profile(model: EnemyModel, raw: intel.Enemy)
    if
       picture.intruders[model.slot]
       and picture.intruders[model.slot] >= RUSH_FORCE
+      and not truced(picture.intruders[model.slot], own)
       and world.minutes <= RUSH_MINUTES
    then
       model.rushed_at = now
@@ -578,6 +589,7 @@ local function update_profile(model: EnemyModel, raw: intel.Enemy)
    local urgent = false
 
    local early_scouted_rush = world.minutes <= 9
+      and not truced(model.known, own)
       and raw.counted > 0
       and model.known >= math.max(200, own * 1.35)
       and model.lines >= 2
@@ -753,9 +765,11 @@ function enemies.think()
          update_profile(model, raw)
          local dist = if model.start then world.distance(world.home, model.start) else 300
          local threat_bonus = if model.profile == "rush" or model.profile == "raider"
-            then 400
+            then 40
             else 0
-         local priority = threat_bonus + model.army * 0.25 - dist
+         -- The nearest enemy is the one to fight; between two about as near,
+         -- the one that attacks.
+         local priority = threat_bonus - dist
          -- The enemy faced now keeps the lead until another is clearly
          -- ahead: two at about one distance swapped with every estimate.
          if model == enemies.primary then

@@ -21,6 +21,7 @@ using Unity.Mathematics;
 using Unity.Transforms;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 using C3Replication;
 
 namespace C3Presentation
@@ -459,7 +460,7 @@ namespace C3Presentation
                     cheatWall = definition;
                 }
                 if (mouse == null || CommandCamera is not { } wallCamera) return true;
-                if (!client.Editing.Available || !cheatWallPlacement.Process(mouse, wallCamera, unitControl,
+                if (!client.Editing.Available || !cheatWallPlacement.Process(mouse, wallCamera, unitControl, LeftPoint(mouse),
                         keepPlacing: true))
                     client.Editing.CancelPlacement();
                 return true;
@@ -488,7 +489,7 @@ namespace C3Presentation
                 if (keyboard?.shiftKey.isPressed == true && C3EditorObjectTool.Turn(mouse, buildingCamera) is float quarter)
                     client.Editing.RotatePlacement(90f * Mathf.Sign(quarter));
                 cheatBuildingPlacement.Quarters = C3BuildingTurn.Nearest(client.Editing.PlacementFacing);
-                if (!finishPlacementAfterDrag && !cheatBuildingPlacement.Process(mouse, buildingCamera, unitControl,
+                if (!finishPlacementAfterDrag && !cheatBuildingPlacement.Process(mouse, buildingCamera, unitControl, LeftPoint(mouse),
                         keepPlacing: true))
                 {
                     if (placementPending || dragQueue.Count > 0) finishPlacementAfterDrag = true;
@@ -1489,14 +1490,14 @@ namespace C3Presentation
             switch (interaction)
             {
                 case C3CommandInteraction.Construction:
-                    if (!constructionPlacement.Process(mouse, camera, unitControl))
+                    if (!constructionPlacement.Process(mouse, camera, unitControl, LeftPoint(mouse)))
                     {
                         CancelInteraction();
                     }
 
                     return;
                 case C3CommandInteraction.Wall:
-                    if (!wallPlacement.Process(mouse, camera, unitControl))
+                    if (!wallPlacement.Process(mouse, camera, unitControl, LeftPoint(mouse)))
                     {
                         CancelInteraction();
                     }
@@ -1508,13 +1509,14 @@ namespace C3Presentation
                 case C3CommandInteraction.AttackMove:
                     if (!attackMoveBrush)
                     {
-                        if (unitControl.IsWorldInputBlocked(mouse.position.ReadValue())) return;
+                        Vector2 attackPress = process.MouseEdges.Press(mouse, MouseButton.Right);
+                        if (unitControl.IsWorldInputBlocked(attackPress)) return;
                         if (mouse.leftButton.wasPressedThisFrame) { Cancel(); return; }
                         if (!mouse.rightButton.wasPressedThisFrame) return;
                         // Armed attack-move starts the same rotate brush as a
                         // move; only the order differs.
-                        if (TrySubmitAttack(camera, mouse.position.ReadValue()) ||
-                            !projection.TryProjectOnMap(camera, mouse.position.ReadValue(), out Vector3 pressed) ||
+                        if (TrySubmitAttack(camera, attackPress) ||
+                            !projection.TryProjectOnMap(camera, attackPress, out Vector3 pressed) ||
                             !formationPreview.Begin(pressed))
                         {
                             Cancel();
@@ -1536,7 +1538,7 @@ namespace C3Presentation
                 case C3CommandInteraction.SetRally:
                     if (TryTakeLeftCommandRelease(mouse))
                     {
-                        if (projection.TryProjectOnMap(camera, mouse.position.ReadValue(), out Vector3 rallyDestination))
+                        if (projection.TryProjectOnMap(camera, LeftPoint(mouse), out Vector3 rallyDestination))
                             rallyPoints.TrySetSelectedRallyPoints(rallyDestination);
                         Cancel();
                     }
@@ -1547,7 +1549,7 @@ namespace C3Presentation
                     if (!TryTakeLeftCommandRelease(mouse)) return;
                     if (interaction == C3CommandInteraction.Patrol)
                     {
-                        if (projection.TryProjectOnMap(camera, mouse.position.ReadValue(), out Vector3 patrolDestination))
+                        if (projection.TryProjectOnMap(camera, LeftPoint(mouse), out Vector3 patrolDestination))
                         {
                             using NativeArray<Entity> units = selectedCommandUnits.ToEntityArray(Allocator.Temp);
                             entityIds.Clear();
@@ -1558,9 +1560,9 @@ namespace C3Presentation
                         }
                     }
                     else if (interaction == C3CommandInteraction.Guard)
-                        SubmitGuard(camera, mouse.position.ReadValue());
+                        SubmitGuard(camera, LeftPoint(mouse));
                     else
-                        TrySubmitGroundAttack(camera, mouse.position.ReadValue());
+                        TrySubmitGroundAttack(camera, LeftPoint(mouse));
                     Cancel();
                     return;
             }
@@ -1568,10 +1570,13 @@ namespace C3Presentation
             ProcessWorldInput(mouse, camera);
         }
 
+        // Where the left button went down or up this frame, else the cursor.
+        private Vector2 LeftPoint(Mouse mouse) => process.MouseEdges.Point(mouse, MouseButton.Left);
+
         // Switching tools cannot transfer a press to the replacement tool.
         private bool TryTakeLeftCommandRelease(Mouse mouse)
         {
-            if (unitControl.IsWorldInputBlocked(mouse.position.ReadValue()))
+            if (unitControl.IsWorldInputBlocked(LeftPoint(mouse)))
             {
                 leftPressOwner = null;
                 return false;
@@ -1600,7 +1605,15 @@ namespace C3Presentation
             formationPreview.Hover(!blocked && Keyboard.current is { ctrlKey: { isPressed: true } } &&
                 projection.TryProjectOnMap(camera, mousePosition, out Vector3 hovered) && FogShows(hovered)
                     ? hovered : null, SelectionVersion(), cursorNavigationMaps);
-            if (blocked || !mouse.rightButton.wasPressedThisFrame)
+            if (!mouse.rightButton.wasPressedThisFrame)
+            {
+                return;
+            }
+
+            // The order goes where the button went down, not where a long
+            // frame's end finds the mouse.
+            mousePosition = process.MouseEdges.Press(mouse, MouseButton.Right);
+            if (unitControl.IsWorldInputBlocked(mousePosition))
             {
                 return;
             }
@@ -1631,11 +1644,18 @@ namespace C3Presentation
             if (projection.TryProjectOnMap(camera, mousePosition, out Vector3 point) &&
                 formationPreview.Begin(point))
             {
-                formationSelectionVersion = SelectionVersion();
-                interaction = C3CommandInteraction.Formation;
                 // The original sounds the order's drummer and officer as the
                 // move brush starts.
                 unitControl.NotifyMoveOrdered();
+                // Pressed and let go within one long frame: no later frame
+                // shows the release, so the order goes now.
+                if (!mouse.rightButton.isPressed)
+                {
+                    formationPreview.Complete(Keyboard.current?.shiftKey.isPressed == true);
+                    return;
+                }
+                formationSelectionVersion = SelectionVersion();
+                interaction = C3CommandInteraction.Formation;
             }
         }
 
@@ -1650,7 +1670,7 @@ namespace C3Presentation
             }
 
             Vector2 mousePosition = mouse.position.ReadValue();
-            if (mouse.rightButton.isPressed &&
+            if (mouse.rightButton.isPressed && !mouse.rightButton.wasReleasedThisFrame &&
                 projection.TryProjectOnMap(camera, mousePosition, out Vector3 point))
             {
                 // Ctrl keeps the formation's facing.
@@ -1664,6 +1684,9 @@ namespace C3Presentation
                 interaction = C3CommandInteraction.None;
                 formationSelectionVersion = -1;
                 unitControl.SetSelectedCommand(string.Empty);
+                // The frame that let the button go may hold its next press, which
+                // no later frame shows: another order.
+                if (mouse.rightButton.wasPressedThisFrame) ProcessWorldInput(mouse, camera);
             }
         }
 
@@ -1790,6 +1813,7 @@ namespace C3Presentation
             if (spectator && command.Kind is not (UnitControlCommandKind.SelectFormation or
                     UnitControlCommandKind.SelectControlGroup or UnitControlCommandKind.SelectControlGroupType or
                     UnitControlCommandKind.SelectIdlePeasants or UnitControlCommandKind.SelectIdleMines or
+                    UnitControlCommandKind.SelectIdleProducer or
                     UnitControlCommandKind.FormationShape or UnitControlCommandKind.FormationSize or
                     UnitControlCommandKind.Market))
             {
@@ -1845,6 +1869,11 @@ namespace C3Presentation
                     if (input.ClickCount == 2) CentreOnSelection();
                     else client.World.GetExistingSystemManaged<C3SelectionUiSystem>()
                         .SelectIdleEconomy(command.Kind == UnitControlCommandKind.SelectIdleMines);
+                    return;
+                case UnitControlCommandKind.SelectIdleProducer:
+                    if (!input.IsPrimary) return;
+                    Cancel();
+                    client.World.GetExistingSystemManaged<C3SelectionSystem>()?.SelectNextIdleProducer(CommandCamera!);
                     return;
                 case UnitControlCommandKind.AttackMove:
                 case UnitControlCommandKind.Guard:
@@ -2896,16 +2925,16 @@ namespace C3Presentation
             C3TerrainCameraController? controller = camera == null
                 ? null
                 : camera.GetComponent<C3TerrainCameraController>();
+            // As in the original, a left press here too disarms attack-move.
+            if (interaction == C3CommandInteraction.AttackMove && !attackMoveBrush) Cancel();
             if (controller == null)
             {
                 return;
             }
 
-            controller.CenterOnWorldPoint(
-                MinimapGround(normalizedPosition),
-                projection.Heightmap.Width,
-                projection.Heightmap.Height,
-                smooth);
+            Vector3 point = MinimapGround(normalizedPosition);
+            if (smooth) controller.GlideToWorldPoint(point, projection.Heightmap.Width, projection.Heightmap.Height);
+            else controller.CenterOnWorldPoint(point, projection.Heightmap.Width, projection.Heightmap.Height);
         }
 
         // As Ctrl+Space jumps to the last event: the view centres there at once.
@@ -3314,7 +3343,12 @@ namespace C3Presentation
                     entityManager.GetComponentData<WorldEntityOwner>(target).SlotId.Value))
             {
                 attackTargets.Clear();
-                return false;
+                // Under a truce the order asks first; it is given again once
+                // the word is broken.
+                return !entityManager.HasComponent<C3MissionUnplayable>(target) && client.Control.Treaties != null &&
+                    CollectOwnSelected(recordedSelection).Exists(each => entityManager.HasComponent<C3Unit>(each)) &&
+                    UnityEngine.Object.FindFirstObjectByType<C3UIHost>() is { } host &&
+                    host.AskBetrayal(entityManager.GetComponentData<WorldEntityOwner>(target).SlotId.Value);
             }
             // The original right-click handler falls through to the formation
             // move when the selection cannot attack, including Capture cursors.

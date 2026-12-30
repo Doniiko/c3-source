@@ -345,6 +345,27 @@ local function get_outer_deposits(primary: enemies.EnemyModel, land: number): { 
    return items
 end
 
+-- The main army goes for the nearest enemy: how much further off than him
+-- another's town is, and what is left of the worth of targets there.
+local NEAR_ROOM = 1.25
+local FAR_WORTH = 0.35
+local function nearness(owner: number): number
+   local nearest, his = math.huge, nil :: number?
+   for _, enemy in intel.enemies do
+      if enemy.alive and enemy.start then
+         local far = world.distance(world.home, enemy.start)
+         nearest = math.min(nearest, far)
+         if enemy.slot == owner then
+            his = far
+         end
+      end
+   end
+   if his == nil or his <= nearest * NEAR_ROOM then
+      return 1
+   end
+   return math.max(FAR_WORTH, (nearest * NEAR_ROOM / his) ^ 2)
+end
+
 local function score_candidate(
    cand: Candidate,
    f: Force,
@@ -424,6 +445,7 @@ local function score_candidate(
       * spread
       * joined
       * finishing
+      * (if f.job == "main" and cand.op_kind ~= "defend" then nearness(cand.owner) else 1)
    cand.success_chance = chance
    cand.cost = travel_cost + risk_cost
    cand.ev = effective_value * chance - cand.cost
@@ -480,16 +502,68 @@ local function route_threat(from: Point, to: Point, width: number): number
    return threat
 end
 
+-- An enemy the main army ends though a stronger one stands elsewhere: its
+-- whole army as estimated is this many times under the force that goes. A
+-- country among eight that measures itself by the strongest alone never
+-- leaves home.
+local PREY_ODDS = 1.7
+local PREY_ODDS_HOME = 2.4
+local PREY_LEAST = 1500
+local PREY_ODDS_FULL = 1.15
+local PREY_FULL_SECONDS = 60
+-- And only while nothing much stands at the own town.
+local PREY_THREAT = 0.25
+local function prey(owner: number, strength: number, stance: string): boolean
+   if levels.late_share == 0 or owner <= 0 or stance == "prepare" or strength < PREY_LEAST then
+      return false
+   end
+   local enemy = intel.by_slot[owner]
+   if enemy == nil or not enemy.alive or enemy.start == nil then
+      return false
+   end
+   local others = 0
+   for _, one in intel.enemies do
+      others += if one.alive and one.slot ~= owner then 1 else 0
+   end
+   if others == 0 then
+      return false
+   end
+   local odds = if stance == "build" then PREY_ODDS_HOME else PREY_ODDS
+   -- A town grown to its limit gains nothing by waiting.
+   local full = world.full_since
+   if full and world.seconds - full >= PREY_FULL_SECONDS then
+      odds = PREY_ODDS_FULL
+   end
+   if strength < math.max(enemy.estimate, enemy.known) * odds then
+      return false
+   end
+   for _, t in sight.threats do
+      if t.strength > strength * PREY_THREAT and world.distance(t, world.home) <= 100 then
+         return false
+      end
+   end
+   return true
+end
+
+-- On the enemy's half his new soldiers join the fight and one's own do not:
+-- armies that went there as strong as he was lost there, and their towns
+-- after them.
+local AWAY_ODDS = 1.1
 local function main_allowed(
    pt: Point,
    defence: number,
    strength: number,
    stance: string,
    wanted: number,
-   support: number
+   support: number,
+   weak: boolean?
 ): boolean
    if stance == "prepare" then
       return false
+   end
+   if weak then
+      return (defence == 0 or strength >= defence * wanted)
+         and route_threat(world.home, pt, ROUTE_CORRIDOR) <= strength * 0.6
    end
    if support > 0 and world.distance(pt, world.home) <= ALLY_JOIN_REACH then
       return defence == 0 or strength + support * ALLY_SHARE >= defence * wanted
@@ -500,7 +574,11 @@ local function main_allowed(
    if
       stance == "press"
       and not intel.home_half(pt)
-      and (strength < 160 or route_threat(world.home, pt, ROUTE_CORRIDOR) > strength * 0.6)
+      and (
+         strength < 160
+         or levels.late_share > 0 and sight.own < sight.enemy * AWAY_ODDS
+         or route_threat(world.home, pt, ROUTE_CORRIDOR) > strength * 0.6
+      )
    then
       return false
    end
@@ -556,6 +634,15 @@ local function build_candidates(
       return total
    end
 
+   local weak: { [number]: boolean } = {}
+   if is_main then
+      for _, enemy in enemies.list do
+         weak[enemy.slot] = enemy.alive
+            and nearness(enemy.slot) == 1
+            and prey(enemy.slot, f.strength, stance)
+      end
+   end
+
    local function push(cand: Candidate)
       if is_main then
          cand.support = support_at(cand)
@@ -577,7 +664,7 @@ local function build_candidates(
             return nil
          end
          local by_ally = support_at(pt) > 0 and world.distance(pt, world.home) <= ALLY_JOIN_REACH
-         if not by_ally and stance == "build" and not intel.home_half(pt) then
+         if not by_ally and not weak[owner] and stance == "build" and not intel.home_half(pt) then
             return nil
          end
       end
@@ -589,7 +676,7 @@ local function build_candidates(
          else math.max(known, ring_defence(pt))
       local eff = guards + response_defence(pt, owner)
       if is_main then
-         if not main_allowed(pt, eff, f.strength, stance, wanted, support_at(pt)) then
+         if not main_allowed(pt, eff, f.strength, stance, wanted, support_at(pt), weak[owner]) then
             return nil
          end
       elseif is_riders then
@@ -608,7 +695,7 @@ local function build_candidates(
    end
 
    -- 1. Top weak points from per-opponent enemy models (capped to MAX_WEAK_POINTS per enemy)
-   if is_riders or is_landing or main_attacks or (is_main and stance == "press") then
+   if is_riders or is_landing or main_attacks or (is_main and (stance == "press" or next(weak) ~= nil)) then
       for _, enemy in enemies.list do
          if not enemy.alive then
             continue
@@ -626,7 +713,7 @@ local function build_candidates(
             end
             considered += 1
             local pressure_target = wp.kind == "far_mine" or wp.kind == "peasants"
-            if is_main and stance == "press" and not pressure_target then
+            if is_main and not main_attacks and not weak[enemy.slot] and (stance ~= "press" or not pressure_target) then
                continue
             end
             local eff = check_defence(wp, wp.defence, wp.owner)
@@ -697,7 +784,10 @@ local function build_candidates(
                   cost = 0,
                   why = "raid peasants",
                }
-            elseif (wp.kind == "center" or wp.kind == "lines") and (main_attacks or is_landing) then
+            elseif
+               (wp.kind == "center" or wp.kind == "lines")
+               and (main_attacks or is_landing or weak[enemy.slot])
+            then
                push {
                   key = "op:" .. wp.key,
                   goal = "enemy_army_destroyed",
@@ -768,7 +858,8 @@ local function build_candidates(
                why = "engage enemy army",
             }
          elseif
-            (target.kind == "center" or target.kind == "lines") and (main_attacks or is_landing)
+            (target.kind == "center" or target.kind == "lines")
+            and (main_attacks or is_landing or weak[target.owner])
          then
             if added_buildings >= MAX_SIGHT_TARGETS then
                continue
@@ -881,6 +972,43 @@ local function build_candidates(
                why = "secure deposit",
             }
          end
+      end
+   end
+
+   -- The common attack always has somewhere to go: the nearest town.
+   if is_main and strategy.wave then
+      local town: enemies.EnemyModel?, least = nil, math.huge
+      for _, enemy in enemies.list do
+         local start = enemy.start
+         if enemy.alive and start and world.landmass(start) == land then
+            local far = world.distance(world.home, start)
+            if far < least then
+               town, least = enemy, far
+            end
+         end
+      end
+      local start = if town then town.start else nil
+      if town and start then
+         push {
+            key = "wave:" .. town.slot,
+            goal = "enemy_army_destroyed",
+            op_kind = "engage_army",
+            memory_kind = "center",
+            job = job,
+            x = start.x,
+            z = start.z,
+            place_id = memory.place_id(start),
+            owner = town.slot,
+            landmass = land,
+            base_value = 90,
+            defence = 0,
+            exposure = 1,
+            ev = 0,
+            success_chance = 0,
+            cost = 0,
+            why = "the common attack",
+         }
+         list[#list].ev = math.max(list[#list].ev, 4 * LEVEL_SCALE)
       end
    end
 
@@ -1251,11 +1379,17 @@ local function is_op_valid(
    if op.landmass ~= land then
       return false
    end
+   -- The common attack knows it goes to a defended town: it is the fight
+   -- itself that turns it back, not the count of who stands there.
+   if strategy.wave and string.sub(op.key, 1, 5) == "wave:" then
+      return true
+   end
    if f.job == "main" then
-      if active_posture == "defend" or stance == "prepare" then
+      local weak = prey(op.owner, f.strength * 1.2, stance)
+      if active_posture == "defend" and not weak or stance == "prepare" then
          return false
       end
-      if not main_allowed(op, 0, f.strength, stance, wanted, op.support) then
+      if not main_allowed(op, 0, f.strength, stance, wanted, op.support, weak) then
          return false
       end
    end
@@ -1325,14 +1459,35 @@ function goals.plan_for(
    -- A rush read persists well after contact. Keep the main army home,
    -- but let a separate mounted party hit an exposed economy between waves.
    local counter = active_posture == "defend" and f.job == "riders"
+   local hunting = false
    if active_posture == "defend" and f.job == "main" then
-      return hold "protect home"
+      for _, enemy in enemies.list do
+         if nearness(enemy.slot) == 1 and prey(enemy.slot, f.strength, stance) then
+            hunting = true
+            break
+         end
+      end
+      if not hunting then
+         return hold "protect home"
+      end
    end
    if counter then
       local threat = sight.threats[1]
       if picture.intruding > 0 or (threat and threat.hits) then
          return hold "protect home"
       end
+   end
+   -- In the common attack the army goes from one target to the next.
+   local waving = f.job == "main" and strategy.wave
+   if
+      current
+      and waving
+      and current.state ~= "engaged"
+      and memory.is_open(current.id)
+      and not is_op_valid(current, f, active_posture, stance, wanted, land)
+   then
+      goals.abort(f.job, false)
+      current = nil
    end
    if current then
       if not memory.is_open(current.id) or memory.held(current.key) then
@@ -1355,11 +1510,11 @@ function goals.plan_for(
       end
       return { kind = "continue", operation = current }
    end
-   if now < (replan_after[f.job] or -1e9) then
+   if now < (replan_after[f.job] or -1e9) and not waving then
       return hold "cooldown"
    end
    local last = last_plan[f.job] or -math.huge
-   if now - last < personality.interval(f.job, PLAN_INTERVAL * LEVEL_SCALE, last) then
+   if not waving and now - last < personality.interval(f.job, PLAN_INTERVAL * LEVEL_SCALE, last) then
       -- Keep the previous permission to scout until the next search.
       -- Sending a patrol home between searches reverses it every turn.
       if empty_search[f.job] and not counter then
@@ -1374,7 +1529,7 @@ function goals.plan_for(
       if f.job == "riders"
          then 4
          elseif active_posture == "all_in" then 3
-         elseif active_posture == "pressure" then 5
+         elseif active_posture == "pressure" or hunting then 5
          else 18
    ) * LEVEL_SCALE
    for _, cand in candidates do
@@ -1404,6 +1559,7 @@ end
 function goals.think(by_job: { [string]: Force }, active_posture: posture.Posture)
    update_tree(active_posture)
    goals.track(by_job)
+   strategy.out = goals.active.main ~= nil
 end
 
 function goals.save(): Saved

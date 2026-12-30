@@ -5,12 +5,9 @@
          xmlns:c3="C3UI.Controls">
     <ui:Style src="C3LoadingScreen.uss" />
     <c3:C3Image name="artwork" class="c3-loading-artwork" background-size="Stretch" />
-    <ui:VisualElement name="vignette" class="c3-fill" picking-mode="Ignore" />
     <ui:VisualElement name="shade" class="c3-loading-shade" picking-mode="Ignore" />
     <!-- A 1920x1080 layout the screen fits to the viewport. -->
     <ui:VisualElement name="layout" class="c3-loading-layout" picking-mode="Ignore">
-        <c3:C3Image name="logo" source="hud-material://logo_small" background-size="Contain" background-position="0.5,0.5"
-                    style="position: absolute; left: 560px; top: 70px; width: 800px; height: 330px;" />
         <!-- The match: its players, minimap and settings, when the launch knows them. -->
         <c3:C3Flex name="match" direction="Row" align="Center" justify="Center" gap="Panel"
                    style="position: absolute; left: 0; right: 0; top: 480px; height: 312px; display: none;">

@@ -116,14 +116,17 @@ namespace C3World
                 C3Match committed = await CommitPreparedAsync(
                     candidate,
                     cancellationToken);
-                // The started match's file becomes the temporary recording
-                // only now: a start that failed has replaced nothing.
+                // The started match's file joins the unsaved recordings, and
+                // the oldest go, only now: a start that failed has replaced
+                // nothing.
                 if (committed.ReplayPath is { } recording)
                 {
                     // A match it replaced may still be finishing its file,
-                    // and a start leaves a file still open alone for good.
+                    // and a start leaves a file still open alone.
                     await closing.All();
                     C3MatchFiles.Started(recording);
+                    // The launcher's report finds the recording by this line.
+                    UnityEngine.Debug.Log($"C3 recording: \"{recording}\"");
                 }
                 if (!launch.DefersLoadedReport)
                 {

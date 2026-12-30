@@ -18,7 +18,7 @@ namespace C3World
     [UpdateAfter(typeof(C3NetworkTransportSystem))]
     public partial class C3UnjoinedConnectionTimeoutSystem : SystemBase
     {
-        // Covers a loaded machine preparing the presentation before it joins.
+        // A lobby's, where a connection has nothing to load before its Hello.
         public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
 
         // When each unjoined connection was first seen, in Stopwatch ticks.
@@ -26,7 +26,10 @@ namespace C3World
         private readonly List<Entity> gone = new();
         private EntityQuery unjoined;
 
-        internal TimeSpan Timeout { get; set; } = DefaultTimeout;
+        // A match connection prepares the presentation before it joins, which
+        // takes a slow machine longer than DefaultTimeout: it has as long as
+        // the start hold waits for a loading player.
+        internal TimeSpan Timeout { get; set; } = C3MatchControlServer.LoadingCap;
 
         protected override void OnCreate()
         {

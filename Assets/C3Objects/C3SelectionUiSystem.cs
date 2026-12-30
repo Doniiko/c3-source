@@ -331,6 +331,10 @@ namespace C3Objects
             nextHudRefresh = 0;
         }
 
+        private const float BattleRefreshSeconds = 0.1f;
+        private float nextBattleRefresh, nextGuardCheck;
+        private bool battleStale, killsStale, guardStale;
+
         protected override void OnUpdate()
         {
             bool localizationChanged = EnsureLocalization();
@@ -429,15 +433,18 @@ namespace C3Objects
             // The roster follows selection changes; the displayed representative
             // follows the original's GUI progress cadence, not a walk of the selection.
             bool killsChanged = selectionChanged || !changedKills.IsEmpty;
-            if (killsChanged)
-            {
-                selectionKills = 0;
-                foreach (Entity entity in selected)
-                    if (EntityManager.HasComponent<C3UnitKillCount>(entity))
-                        selectionKills = checked(selectionKills + EntityManager.GetComponentData<C3UnitKillCount>(entity).Value);
-            }
+            killsStale |= killsChanged;
             bool stanceChanged = !selectionChanged && selected.Count > 0 && !changedPolicies.IsEmpty;
-            bool guardChanged = !selectionChanged && GuardShortcut.HasValue && !changedGuardState.IsEmpty &&
+            // In a battle the selected units' replicated state changes on every
+            // frame; whether any guards is looked up at the battle cadence.
+            guardStale = !selectionChanged && (guardStale || !changedGuardState.IsEmpty);
+            bool guardDue = guardStale && UnityEngine.Time.unscaledTime >= nextGuardCheck;
+            if (guardDue)
+            {
+                guardStale = false;
+                nextGuardCheck = UnityEngine.Time.unscaledTime + BattleRefreshSeconds;
+            }
+            bool guardChanged = guardDue && GuardShortcut.HasValue &&
                 censusSummary.Value.Guarding != selected.Any(entity =>
                     EntityManager.HasComponent<C3ReplicaCombat>(entity) &&
                     EntityManager.GetComponentData<C3ReplicaCombat>(entity).Guarding);
@@ -462,16 +469,21 @@ namespace C3Objects
             formationSizeChanged = false;
             bool marketRefresh = marketChanged || marketShown && MarketRatesChanged();
             marketChanged = false;
-            bool healthChanged = representativeHealthVisible &&
-                (!EntityManager.Exists(representative) ||
-                 !EntityManager.HasComponent<C3Health>(representative) ||
-                 EntityManager.GetComponentData<C3Health>(representative)
+            bool representativeLost = representativeHealthVisible &&
+                (!EntityManager.Exists(representative) || !EntityManager.HasComponent<C3Health>(representative));
+            bool healthChanged = representativeHealthVisible && !representativeLost &&
+                (EntityManager.GetComponentData<C3Health>(representative)
                      .CurrentHitPoints != representativeHitPoints);
             bool needsUnitPanel = appliedState == null || appliedState.ShowSelectedUnitInfo;
-            if (!(formationRefresh && formationLeader != Entity.Null) && !representativeChanged && !selectionChanged &&
-                !healthChanged && !killsChanged && !predictionsChanged && !mineAvailabilityChanged && !transportChanged &&
-                !constructionChanged && !marketRefresh && !townCentreCountsChanged &&
-                !((resourcesChanged || economyChanged) && needsUnitPanel))
+            // What the player did or picked shows on this frame. Numbers that a
+            // battle and the economy move on their own, the hit points, the
+            // kills and what is affordable, show a few times a second.
+            bool rebuild = formationRefresh && formationLeader != Entity.Null || representativeChanged || selectionChanged ||
+                representativeLost || predictionsChanged || mineAvailabilityChanged || transportChanged ||
+                constructionChanged || marketRefresh || townCentreCountsChanged;
+            battleStale |= healthChanged || killsChanged || (resourcesChanged || economyChanged) && needsUnitPanel;
+            rebuild |= battleStale && UnityEngine.Time.unscaledTime >= nextBattleRefresh;
+            if (!rebuild)
             {
                 if (appliedState != null && (resourcesChanged || !SameItems(appliedState.Resources, displayedResources)))
                 {
@@ -485,6 +497,16 @@ namespace C3Objects
                 return;
             }
 
+            battleStale = false;
+            nextBattleRefresh = UnityEngine.Time.unscaledTime + BattleRefreshSeconds;
+            if (killsStale)
+            {
+                killsStale = false;
+                selectionKills = 0;
+                foreach (Entity entity in selected)
+                    if (EntityManager.HasComponent<C3UnitKillCount>(entity))
+                        selectionKills = checked(selectionKills + EntityManager.GetComponentData<C3UnitKillCount>(entity).Value);
+            }
             IReadOnlyList<string> resources = displayedResources;
             reuseCensus = !selectionChanged && !predictionsChanged && !stanceChanged && !guardChanged &&
                 appliedState != null;

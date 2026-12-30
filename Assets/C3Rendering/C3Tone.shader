@@ -35,6 +35,8 @@ Shader "Hidden/C3/Tone"
         // 0 when the camera's target is a frame that keeps the original's
         // gamma values for the interface to blend on (C3ScreenFrame).
         float _C3ToneEncode;
+        // The player's own brightness, a factor on the finished picture.
+        float _C3ImageBrightness;
         float4 _C3Ssao;
         float4 _C3SsaoDepth;
         float3 _C3SsaoColor;
@@ -646,6 +648,8 @@ Shader "Hidden/C3/Tone"
                 {
                     source.rgb *= ao + _C3SsaoColor * (1.0 - ao);
                 }
+
+                source.rgb *= _C3ImageBrightness;
 
                 // A lightning strike's glare over the world, under the fog so
                 // it lights nothing the fog hides, and never full white.

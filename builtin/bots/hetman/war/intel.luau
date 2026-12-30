@@ -78,8 +78,12 @@ local STRENGTH = {
 -- The reach from which a unit is a shot.
 local SHOT_REACH = 8
 -- The roles of the buildings that train soldiers.
-local LINES =
-   { [world.ROLE.barracks] = true, [world.ROLE.stable] = true, [world.ROLE.diplomacy] = true }
+local LINES = {
+   [world.ROLE.barracks] = true,
+   [world.ROLE.barracks18] = true,
+   [world.ROLE.stable] = true,
+   [world.ROLE.diplomacy] = true,
+}
 -- The least seconds the own raising rate is taken over, and how near an
 -- enemy's start a soldier counts its army.
 local RATE_SECONDS = 60
@@ -263,9 +267,93 @@ function intel.unexplored(): Point?
    return best
 end
 
+-- A unit's strength from its own figures, a western pikeman being 10: the
+-- blows it stands of the usual ones, times what it deals, and the root of
+-- that, as armies of so many weigh against each other. Set against duels of
+-- sixty of each kind with the foot, the shot and the dragoons: a horseman
+-- with three times the life and twice the blow of a pikeman is worth two
+-- and a half of him, and no table by class tells a reiter from a cossack.
+local BLOWS: { [C3WeaponKind]: number } = {
+   [Enums.WeaponKind.Pike] = 10,
+   [Enums.WeaponKind.Sword] = 10,
+   [Enums.WeaponKind.Bullet] = 13,
+}
+-- A shot's worth beside a blow, at a pause of a second: it is loaded for
+-- seconds, but the whole line fires and before the foot is there.
+local SHOT_RATE = 2.1
+-- A charge breaks the foot before it can answer: a hundred horse of
+-- either kind left two hundred pikemen and musketeers dead for a tenth of
+-- its own. Light horse is hard to hit besides.
+local LIGHT_HORSE = 1.6
+local HEAVY_HORSE = 1.2
+local FIGURE_SCALE = 1.15
+-- Hired foot whose short reach or weak shot the figures do not show.
+local MEASURED: { [string]: number } = {
+   lightinfantrydip = 5,
+   archerdip = 3,
+   archerturdip = 3,
+   grenadierdip = 6,
+}
+local figures: { [string]: number } = {}
+
+local function figure(fact: world.Fact): number?
+   local known = figures[fact.definition]
+   if known then
+      return known
+   end
+   local short = string.match(fact.definition, "([^/]+)$") or fact.definition
+   local measured = MEASURED[short]
+   if measured then
+      figures[fact.definition] = measured
+      return measured
+   end
+   local found = c3.data.definitions[fact.definition]
+   if not found then
+      return nil
+   end
+   local health, combat = found.object.health, found.object.combat
+   local guards: { [C3WeaponKind]: number } = {}
+   for _, one in health.protection do
+      guards[one.kind] = one.value
+   end
+   local taken, kinds = 0, 0
+   for kind, blow in BLOWS do
+      taken += math.max(1, blow - health.shield - (guards[kind] or 0))
+      kinds += 1
+   end
+   local dealt = 0
+   for _, mount in combat.mounts do
+      local weapon = if mount.enabled and mount.weapon then c3.data.weapons[mount.weapon] else nil
+      if weapon and weapon.damage > 0 then
+         local one = math.max(1, weapon.damage - 1)
+         if weapon.maximum_range >= SHOT_REACH then
+            one *= SHOT_RATE / math.max(SHOT_RATE, weapon.pause)
+         end
+         dealt = math.max(dealt, one)
+      end
+   end
+   if taken <= 0 or dealt <= 0 then
+      return nil
+   end
+   local value = math.sqrt(health.hit_points / (taken / kinds) * dealt) * FIGURE_SCALE
+   if fact.usage == Usage.FastHorse then
+      value *= LIGHT_HORSE
+   elseif fact.mounted and fact.attack_range < SHOT_REACH then
+      value *= HEAVY_HORSE
+   end
+   figures[fact.definition] = value
+   return value
+end
+
 function intel.force_of(fact: world.Fact?): number
    if fact == nil or not fact.armed or fact.building or fact.usage == Usage.Peasant then
       return 0
+   end
+   if not fact.artillery and fact.medium == Enums.ObjectMedium.Land then
+      local value = figure(fact)
+      if value then
+         return value
+      end
    end
    if fact.artillery then
       return STRENGTH.gun

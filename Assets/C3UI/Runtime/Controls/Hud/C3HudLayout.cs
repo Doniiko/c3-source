@@ -138,7 +138,7 @@ namespace C3UI.Controls.Hud
             canvas.Add(badge);
             canvas.Add(Menu);
             build.AddToClassList("c3-minimap-status");
-            build.text = $"{Application.version} · {C3Build.ShortCommit}";
+            build.text = C3Build.ShortVersion;
             canvas.Add(build);
             canvas.Add(Plans);
             Messages.Add(Chat);

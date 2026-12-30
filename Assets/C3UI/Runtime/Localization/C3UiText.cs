@@ -235,8 +235,9 @@ namespace C3UI.Localization
         // entry for an original key wins: it fills a key that locale's original
         // files lack (the original then shows the English needloc text) or
         // fixes one.
-        // A file refusal (C3ReplayFeed.VersionText, SingleVersionText) in
-        // the UI's locale; any other message as it is.
+        // A file refusal (C3ReplayFeed.VersionText, SingleVersionText) or a
+        // known problem (ui.problem.*) in the UI's locale; any other message
+        // as it is.
         public string Refusal(string message)
         {
             System.Text.RegularExpressions.Match match = RefusalPattern.Match(message);
@@ -247,7 +248,26 @@ namespace C3UI.Localization
             return match.Success
                 ? string.Format(CultureInfo.InvariantCulture, Key("ui.file.version_single", C3ReplayFeed.SingleVersionText),
                     match.Groups[1].Value, match.Groups[2].Value)
-                : message;
+                : Problem(message);
+        }
+
+        // The first line says what went wrong; a server's output may follow.
+        private string Problem(string message)
+        {
+            if (locale == C3SettingsValues.DefaultLocale) return message;
+            int end = message.IndexOf('\n');
+            string first = end < 0 ? message : message[..end];
+            foreach ((string key, System.Text.RegularExpressions.Regex pattern) in Texts.Problems)
+            {
+                System.Text.RegularExpressions.Match match = pattern.Match(first);
+                if (!match.Success) continue;
+                string shown = Key(key, first);
+                // What a problem names may be a problem itself: a lost connection's reason.
+                for (int index = 0; match.Groups["p" + index] is { Success: true } named; index++)
+                    shown = shown.Replace("{" + index + "}", Problem(named.Value));
+                return shown + (end < 0 ? string.Empty : message[end..]);
+            }
+            return message;
         }
 
         private static readonly System.Text.RegularExpressions.Regex RefusalPattern = RefusalOf(C3ReplayFeed.VersionText);
@@ -256,6 +276,10 @@ namespace C3UI.Localization
         private static System.Text.RegularExpressions.Regex RefusalOf(string text) => new("^" +
             System.Text.RegularExpressions.Regex.Escape(text)
                 .Replace(@"\{0}", @"(-?\d+)").Replace(@"\{1}", @"(\d+)").Replace(@"\{2}", @"(\d+)") + "$");
+
+        // An addon's name: the interface names C3's own addons in every
+        // locale, any other is named by its manifest.
+        public string AddonName(string id, string name) => Key("ui.addons.name." + id, name);
 
         // A key behind C3GameRoot.TextPrefix reads the original's own text,
         // whatever a mod the match loads sets for it.

@@ -48,19 +48,28 @@ namespace C3Presentation
         // Time.realtimeSinceStartupAsDouble.
         void PausePaper(bool paused, string? player, double? resumesAt);
         void SpeedChanged(float speed);
+        void SpeedLowered();
         void SpeedRejected(C3SetSpeedRejectReason reason);
         void ConnectionChanged(string name, bool connected);
+        // This player's own way to the host is long or loses packets.
+        void ConnectionPoor(int ping, float quality);
         void BotIdle(string name, Color colour);
         void ServerBuildDiffers(string build);
         // The profile unlocked the achievement of this id.
         void AchievementUnlocked(string id);
         void RecordingTrouble(C3RecordingTrouble trouble);
         void Alarm(Vector2? position);
+        // An attack at another place while the alarm holds: the minimap alone.
+        void MarkAttack(Vector2 position);
+        // The army uses the player's stock up in so many seconds.
+        void SupplyRunsOut(C3ResourceKind resource, int seconds);
+        void SupplyLow(C3ResourceKind resource, bool low);
         // A ping from the team or this player's own; minimap: the point it
         // marks, 0..1 from the minimap's bottom left, none for an action.
         // cell: the unit control cell an action names, or empty.
         void Ping(string sender, Color colour, in C3PingSend ping, bool notify, string cell);
         void PingRateLimited();
+        void BotAnswer(WorldParticipant bot, Color colour, string answer);
         void ShowPings(IReadOnlyList<C3UI.Screens.UnitControl.C3MinimapPing> pings);
         // The HUD icon of an action ping's item, or empty.
         string PingIcon(in C3PingSend ping);
@@ -98,6 +107,15 @@ namespace C3Presentation
             return id.IsValid ? "research:" + id : null;
         }
 
+        public void MarkAttack(Vector2 position) => unitControl.RaiseMinimapAlarm(position);
+
+        public void SupplyRunsOut(C3ResourceKind resource, int seconds) => unitControl.Notify(
+            unitControl.Text.Key("ui.match.supply_runs_out", "%resource% runs out in %time%: more is used than gathered.")
+                .Replace("%resource%", C3UI.Screens.UnitControl.UnitControlTooltips.ResourceLabel(unitControl.Text, resource))
+                .Replace("%time%", Clock((uint)seconds)), C3NotificationKind.Warning);
+
+        public void SupplyLow(C3ResourceKind resource, bool low) => unitControl.ShowSupplyLow(resource, low);
+
         public void Alarm(Vector2? position)
         {
             if (position is { } point) unitControl.RaiseMinimapAlarm(point);
@@ -116,6 +134,16 @@ namespace C3Presentation
                 : new C3HudPlace(ping.Subject, new Vector3(ping.Point.x, 0, ping.Point.y), cell.Length > 0 ? cell : null);
             unitControl.NotifyPlayer(sender, colour, PingText(ping), place);
             if (notify) client.World.GetExistingSystemManaged<C3ClientAudioPresentationSystem>()?.PlayPing();
+        }
+
+        // An allied bot's answer to a ping, under the bot's name and colour.
+        public void BotAnswer(WorldParticipant bot, Color colour, string answer)
+        {
+            string text = unitControl.Text.Key("ui.ping.bot." + answer, string.Empty);
+            if (text.Length == 0) return;
+            unitControl.NotifyPlayer(unitControl.Text.PlayerName(client.Roster, bot.SlotId, bot.DisplayName, process.Settings.Current),
+                colour, text);
+            client.World.GetExistingSystemManaged<C3ClientAudioPresentationSystem>()?.PlayPing();
         }
 
         // A plan's line takes this player to one of its own objects that make
@@ -550,6 +578,9 @@ namespace C3Presentation
             string key = C3LogMessages.TextKey(message);
             string text = unitControl.Text.Key(key, key).Replace("%s1%", string.Empty).Replace("%s2%", string.Empty)
                 .TrimEnd(':', ' ');
+            // The key that goes to the attacks of late, the latest first.
+            if (message == C3LogMessage.AlarmAttacked && process.Hotkeys.Hint("camera:event") is { Length: > 0 } hint)
+                text += $" ({hint})";
             unitControl.Notify(text, C3LogMessages.Kind(message), message, place: place);
         }
 
@@ -721,6 +752,9 @@ namespace C3Presentation
             unitControl.Notify(C3MatchSpeedText.Describe(unitControl.Text, speed,
                 C3WorldCatalogAccess.Get(client.World.EntityManager).Presets), C3NotificationKind.Notice);
 
+        public void SpeedLowered() => unitControl.Notify(
+            unitControl.Text.Key("ui.match.speed_lowered", "Speed lowered: a big battle"), C3NotificationKind.Notice);
+
         public void SpeedRejected(C3SetSpeedRejectReason reason) => unitControl.Notify(reason switch
         {
             C3SetSpeedRejectReason.NotHost => unitControl.Text.Key("ui.match.speed_not_host", "Only the host changes the game speed."),
@@ -733,6 +767,13 @@ namespace C3Presentation
         public void ConnectionChanged(string name, bool connected) => unitControl.Notify(connected
             ? unitControl.Text.Key("ui.match.player_joined", "Player %name% has joined").Replace("%name%", name)
             : unitControl.Text.Key("player.leave", "Player %name% has quit").Replace("%name%", name),
+            C3NotificationKind.Notice, C3LogMessage.Custom);
+
+        public void ConnectionPoor(int ping, float quality) => unitControl.Notify(unitControl.Text.Key("ui.match.connection_poor",
+                "Poor connection to the host: delay %ping% ms, packets lost %lost%%. The match may jerk for you")
+            .Replace("%ping%", ping.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Replace("%lost%", (quality < 0f ? 0 : Mathf.RoundToInt((1f - Mathf.Clamp01(quality)) * 100f))
+                .ToString(System.Globalization.CultureInfo.InvariantCulture)),
             C3NotificationKind.Notice, C3LogMessage.Custom);
 
         public void BotIdle(string name, Color colour) => unitControl.NotifyPlayer(name, colour,

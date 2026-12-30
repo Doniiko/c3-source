@@ -106,7 +106,9 @@ namespace C3Presentation
 
         internal void InvalidateBuilders() => selectionTime = float.NegativeInfinity;
 
-        public bool Process(Mouse mouse, Camera camera, UnitControlView unitControl, bool keepPlacing = false)
+        // mousePosition: where the left button acted this frame, else the cursor.
+        public bool Process(Mouse mouse, Camera camera, UnitControlView unitControl, Vector2 mousePosition,
+            bool keepPlacing = false)
         {
             if (definition == null)
             {
@@ -114,7 +116,6 @@ namespace C3Presentation
                 return false;
             }
 
-            Vector2 mousePosition = mouse.position.ReadValue();
             bool projected = projection.TryProjectOnMap(camera, mousePosition, out Vector3 point);
             if (projected) cursorCell = C3WallLayout.WallCellAt(new float2(point.x, point.z));
 

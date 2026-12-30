@@ -16,8 +16,8 @@ namespace C3World
     // picker can read it before a match catalog exists (C3Process.Interface).
     internal sealed class C3InterfaceData
     {
-        // Sixteen playable seats plus the mercenary slot.
-        public const int MinimumPlayerColors = 17;
+        // The playable seats' colours plus the mercenaries'.
+        public const int MinimumPlayerColors = C3MercenaryPlayer.Color + 1;
 
         [C3Runtime.C3ProcessShared("immutable interface data for each gameplay stage result")]
         private static readonly ConditionalWeakTable<Task<C3GameplayData>, Lazy<C3InterfaceData>> shared = new();

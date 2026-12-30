@@ -121,14 +121,15 @@ namespace C3Bot
         }
 
         // The bot types this machine's servers offer: every configured
-        // addon's the player has on, then the built-in Idle
-        // (C3BotTypes.Idle). The process reads them once per registry and
-        // addon settings (C3Process.OfferedBots).
+        // addon's the player has on. The built-in Idle (C3BotTypes.Idle) is
+        // offered only when no addon plays: players took it for an opponent
+        // and met an empty town. The process reads them once per registry
+        // and addon settings (C3Process.OfferedBots).
         public static IReadOnlyList<C3BotType> Offered(C3AddonRegistry registry, in C3SettingsValues settings)
         {
             List<C3BotType> types = new();
             foreach (C3BotAddon package in Configured(registry, settings)) types.AddRange(package.Types);
-            types.Add(C3BotTypes.Idle);
+            if (types.Count == 0) types.Add(C3BotTypes.Idle);
             return types;
         }
 

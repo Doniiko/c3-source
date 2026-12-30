@@ -103,7 +103,7 @@ local PLANS: { [string]: Plan } = {
       wood_share = 0.25,
       stone_share = 0.1,
       mercenary_gold = 500,
-      lines_most = {},
+      lines_most = { [ROLE.stable] = 7, [ROLE.diplomacy] = 3 },
    },
    -- 5,000 with peace time: nothing military is needed early, so the mines
    -- and a third town centre come before the barracks, and the army is
@@ -144,7 +144,7 @@ local PLANS: { [string]: Plan } = {
       wood_share = 0.2,
       stone_share = 0,
       mercenary_gold = 500,
-      lines_most = {},
+      lines_most = { [ROLE.stable] = 7, [ROLE.diplomacy] = 3 },
    },
    -- 1,000 of everything: one town centre and a gold mine at once, wood cut
    -- from the start. The second town centre comes before any second
@@ -249,6 +249,8 @@ local opening = {
    market = true,
    cannons = true,
    towers = true,
+   -- The hired foot is raised all at once at the end of the peace.
+   muster = false,
    -- The most units the match's rules let a player have; none by default.
    limit = math.huge,
 }
@@ -424,6 +426,48 @@ local function derive(row: Plan): Plan
    return plan
 end
 
+-- A peace that ends before the next century pays for itself is a muster:
+-- the hired foot trains five times as fast as a barracks' and is paid in
+-- the gold the mines dug all along. The rules allow one diplomatic
+-- centre, so what decides the first battle is how early it stands and
+-- that it never waits for gold: it takes the timber of the first stable,
+-- which comes after.
+local MUSTER_AGE = 8
+local MUSTER_WOOD = { minute = 4, share = 0.22, stone = 0.04 }
+
+local function mustering(): boolean
+   return levels.late_share > 0
+      and opening.mercenaries
+      and levels.mercenaries > 0
+      and opening.market
+      and not opening.apart
+      and not sea.provisional
+      and opening.name == "five-thousand-peace"
+      and opening.peace_minutes <= levels.age_minute + MUSTER_AGE
+end
+
+local function muster(plan: Plan)
+   opening.muster = mustering()
+   if not opening.muster then
+      return
+   end
+   local steps: { Step } = {}
+   for _, one in plan.steps do
+      if one.role == ROLE.diplomacy or one.role == ROLE.depot then
+         continue
+      end
+      if one.role == ROLE.stable and one.count == 1 then
+         steps[#steps + 1] = step(ROLE.diplomacy, 1)
+      end
+      steps[#steps + 1] = one
+   end
+   steps[#steps + 1] = step(ROLE.depot, 1, opening.peace_minutes)
+   plan.steps = steps
+   plan.wood_minute = math.min(plan.wood_minute, MUSTER_WOOD.minute)
+   plan.wood_share = math.max(plan.wood_share, MUSTER_WOOD.share)
+   plan.stone_share = math.max(plan.stone_share, MUSTER_WOOD.stone)
+end
+
 local picked, recon = false, false
 local starting_food: number?
 
@@ -462,6 +506,7 @@ function opening.think()
          opening.apart, recon = sea.cut, sea.provisional
          opening.islands = next(sea.across) ~= nil
          opening.plan = derive(PLANS[opening.name])
+         muster(opening.plan)
       end
       return
    end
@@ -509,7 +554,9 @@ function opening.think()
          opening.low
       )
    opening.plan = derive(PLANS[opening.name])
+   muster(opening.plan)
    c3.report("opening", {
+      muster = opening.muster,
       plan = opening.name,
       doctrine = opening.doctrine,
       peace = opening.peace_minutes,

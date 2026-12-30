@@ -221,7 +221,8 @@ namespace C3UI.Screens.CustomGame
             };
             minimap.style.backgroundColor = Color.clear;
             square.Add(minimap);
-            minimap.ZoomFrom(square);
+            // A room's map is looked at closely to pick a start; no camera wants its wheel.
+            minimap.ZoomFrom(square, always: true);
             BindSketch();
             square.RegisterCallback<DetachFromPanelEvent>(_ => ClearBorders());
             square.RegisterCallback<AttachToPanelEvent>(_ => DrawBorders());

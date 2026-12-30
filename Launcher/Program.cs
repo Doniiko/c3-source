@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using C3Runtime;
+using Newtonsoft.Json.Linq;
 
 namespace C3Launcher
 {
@@ -47,6 +48,8 @@ namespace C3Launcher
         {
             string directory = AppContext.BaseDirectory;
             if (args.Length != 0 && args[0] == "match") return Match(Path.Combine(directory, PlayerName), args);
+            if (args.Length != 0 && args[0] == C3SessionReport.Word)
+                return C3SessionReport.Run(args, ReportServer(ConfigFiles(directory, args.Length > 3 ? args[3] : null)));
             C3CommandLine commandLine = C3CommandLine.Parse(args.Prepend(Environment.ProcessPath ?? PlayerName).ToArray());
             bool headless = commandLine.Has("batchmode") || commandLine.Has("nographics") || commandLine.Has("c3-help");
             var arguments = new List<string>(args);
@@ -64,35 +67,135 @@ namespace C3Launcher
                     arguments.AddRange(new[] { "-c3-link", link });
                 }
             }
+            if (!headless && OperatingSystem.IsWindows())
+            {
+                bool updated = Environment.GetEnvironmentVariable(C3SelfUpdate.UpdatedVariable) != null;
+                Environment.SetEnvironmentVariable(C3SelfUpdate.UpdatedVariable, null);
+                switch (C3SelfUpdate.Run(directory, UpdateServer(directory, commandLine), updated))
+                {
+                    case C3SelfUpdate.Outcome.Restart when !updated:
+                        return Restart(args);
+                    case C3SelfUpdate.Outcome.Leave:
+                        return 0;
+                }
+            }
             string portable = PortableDirectory(directory, Environment.GetEnvironmentVariable("APPIMAGE"),
                 Environment.GetEnvironmentVariable("APPDIR"));
             Func<string?>[] stores = { () => SteamPath.SteamPath.Find(CossacksSteamAppId), C3GogInstallation.Find };
-            switch (FindGameRoot(commandLine, directory, portable, stores, headless, out string? gameRoot))
-            {
-                case Outcome.Cancelled:
-                    return 0;
-                case Outcome.Failed:
-                    return 1;
-            }
-            if (gameRoot != null && !commandLine.Has("c3-game-root")) arguments.AddRange(new[] { "-c3-game-root", gameRoot });
             var environment = new Dictionary<string, string>();
-            if (WorkshopRoots(commandLine, directory, portable,
-                    () => SteamPath.SteamPath.FindWorkshopRoots(CossacksSteamAppId).Where(Directory.Exists).ToArray()) is { } workshopRoots)
-                environment[WorkshopRootsVariable] = JsonSerializer.Serialize(workshopRoots, C3LauncherJson.Default.StringArray);
+            try
+            {
+                switch (FindGameRoot(commandLine, directory, portable, stores, headless, out string? gameRoot))
+                {
+                    case Outcome.Cancelled:
+                        return 0;
+                    case Outcome.Failed:
+                        return 1;
+                }
+                if (gameRoot != null && !commandLine.Has("c3-game-root")) arguments.AddRange(new[] { "-c3-game-root", gameRoot });
+                if (WorkshopRoots(commandLine, directory, portable,
+                        () => SteamPath.SteamPath.FindWorkshopRoots(CossacksSteamAppId).Where(Directory.Exists).ToArray()) is { } workshopRoots)
+                    environment[WorkshopRootsVariable] = JsonSerializer.Serialize(workshopRoots, C3LauncherJson.Default.StringArray);
+            }
+            catch (Exception exception) when (exception is Newtonsoft.Json.JsonException or C3CommandLineException)
+            {
+                // A c3.json that does not parse, such as one with a Windows
+                // path's single backslashes. The player reads the same files
+                // and arguments, and shows what is wrong with them.
+                Console.Error.WriteLine($"C3 launcher: {exception.Message}");
+            }
+            string? report = null;
             if (!headless)
             {
-                if (!commandLine.Has("logFile") && SessionLog() is { } log) arguments.AddRange(new[] { "-logFile", log });
+                if (!commandLine.Has("logFile") && SessionLog() is { } log)
+                {
+                    arguments.AddRange(new[] { "-logFile", log });
+                    report = log;
+                }
                 if (BackendFlag(commandLine) is { } flag) arguments.Add(flag);
                 arguments.AddRange(SplashWindow(commandLine));
             }
-            return Start(Path.Combine(directory, PlayerName), arguments, environment, headless);
+            string? named = commandLine.Has("c3-config") ? Path.GetFullPath(commandLine.Required("c3-config")) : null;
+            if (!OperatingSystem.IsWindows() || ReportServer(ConfigFiles(directory, named)) == null) report = null;
+            return Start(Path.Combine(directory, PlayerName), arguments, environment, headless,
+                player => { if (report != null) C3SessionReport.Watch(player, report, named); });
+        }
+
+        // The certificate this build's coordinator answers with, as the player reads it (C3Build.Server).
+        private static C3ServerPin? ServerPin() => C3ServerPin.Read(Path.Combine(AppContext.BaseDirectory, "game",
+            "C3Game_Data", "StreamingAssets", C3ServerPin.FileName));
+
+        // The coordinator that takes reports of the sessions; null where the
+        // files name none, do not read, or do not ask for reports. The first
+        // file that sets a key wins, as for the player.
+        private static C3ReportServer? ReportServer(IEnumerable<string> files)
+        {
+            try
+            {
+                string[] found = files.ToArray();
+                JToken? Value(string key) => found.Select(file => Read(file, key)).FirstOrDefault(value => value != null);
+                return Value("sendReports") is { Type: JTokenType.Boolean } asks && (bool)asks &&
+                       Value("coordinator") is { Type: JTokenType.String } coordinator &&
+                       Uri.TryCreate((string?)coordinator, UriKind.Absolute, out Uri? address) && address.Scheme is "http" or "https"
+                    ? new C3ReportServer(address, (string?)Value("coordinatorToken") ?? string.Empty, ServerPin())
+                    : null;
+            }
+            catch (Exception exception) when (exception is Newtonsoft.Json.JsonException or IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        // Where newer builds come from; null where nobody signs any, or the
+        // player turned them off with "autoUpdate": false. The key is read
+        // only from the file that came with this build.
+        private static C3UpdateServer? UpdateServer(string directory, C3CommandLine commandLine)
+        {
+            try
+            {
+                string shipped = Path.Combine(directory, "c3.default.json");
+                if (!File.Exists(shipped) || Read(shipped, "updateKey") is not { Type: JTokenType.String } key) return null;
+                string[] found = ConfigFiles(commandLine, directory).ToArray();
+                JToken? Value(string name) => found.Select(file => Read(file, name)).FirstOrDefault(value => value != null);
+                if (Value("autoUpdate") is { Type: JTokenType.Boolean } wanted && !(bool)wanted) return null;
+                return Value("coordinator") is { Type: JTokenType.String } coordinator &&
+                       Uri.TryCreate((string?)coordinator, UriKind.Absolute, out Uri? address) && address.Scheme is "http" or "https"
+                    ? new C3UpdateServer(address, (string?)Value("coordinatorToken") ?? string.Empty, Convert.FromBase64String((string)key!), ServerPin())
+                    : null;
+            }
+            catch (Exception exception) when (exception is Newtonsoft.Json.JsonException or IOException or UnauthorizedAccessException or
+                                                  FormatException or C3CommandLineException)
+            {
+                return null;
+            }
+        }
+
+        // The C3.exe an update put in this one's place, with the same arguments.
+        private static int Restart(string[] args)
+        {
+            string launcher = Path.Combine(AppContext.BaseDirectory, C3UpdateManifest.LauncherFile);
+            var start = new ProcessStartInfo(launcher) { UseShellExecute = false, WorkingDirectory = Environment.CurrentDirectory };
+            foreach (string argument in args) start.ArgumentList.Add(argument);
+            start.Environment[C3SelfUpdate.UpdatedVariable] = "1";
+            try
+            {
+                using Process process = Process.Start(start)!;
+                C3Platform.WindowGrantForeground(process.Id);
+                return 0;
+            }
+            catch (Win32Exception exception)
+            {
+                C3Dialogs.Create()?.Message(C3LauncherTexts.NotStarted(launcher, exception.Message));
+                return 1;
+            }
         }
 
         // Windows starts the player under the launcher, which then exits or,
         // for servers and -c3-help, waits and returns its exit code. Elsewhere
         // the launcher becomes the player: an AppImage stays mounted and macOS
         // keeps one process for the app.
-        private static int Start(string player, List<string> arguments, Dictionary<string, string> environment, bool headless)
+        private static int Start(string player, List<string> arguments, Dictionary<string, string> environment, bool headless,
+            Action<int> started)
         {
             string error;
             if (OperatingSystem.IsWindows())
@@ -113,6 +216,7 @@ namespace C3Launcher
                         // and exits before the player's window opens; the
                         // player takes the foreground with this grant.
                         C3Platform.WindowGrantForeground(process.Id);
+                        started(process.Id);
                         return 0;
                     }
                     process.WaitForExit();
@@ -128,7 +232,7 @@ namespace C3Launcher
                 error = new Win32Exception(Exec(player, arguments, environment)).Message;
             }
 
-            string message = $"Could not start {player}: {error}";
+            string message = C3LauncherTexts.NotStarted(player, error);
             Console.Error.WriteLine(message);
             if (!headless)
             {
@@ -306,7 +410,7 @@ namespace C3Launcher
 
             C3Dialogs? dialogs = C3Dialogs.Create();
             if (file == null || dialogs == null) return Outcome.Start;
-            dialogs.Message("The game needs an installed Cossacks 3 and found none.\nPick the Cossacks 3 folder, the one that holds its data folder.",
+            dialogs.Message(C3LauncherTexts.NotFound,
                 error: false);
             while (true)
             {
@@ -317,21 +421,31 @@ namespace C3Launcher
                 }
                 catch (InvalidOperationException exception)
                 {
-                    dialogs.Message($"{exception.Message}.\n\nSet \"{GameRootKey}\" in\n{file}\nto the Cossacks 3 folder, the one that holds its data folder.");
+                    dialogs.Message(C3LauncherTexts.SetByHand(exception.Message, GameRootKey, file));
                     return Outcome.Failed;
                 }
                 if (picked == null)
                 {
-                    dialogs.Message($"The game cannot start without the Cossacks 3 folder.\n\nStart it again to pick the folder, or set \"{GameRootKey}\" in\n{file}");
+                    dialogs.Message(C3LauncherTexts.Cancelled(GameRootKey, file));
                     return Outcome.Cancelled;
                 }
                 if (C3GameRoot.Find(picked) is { } found)
                 {
-                    Save(file, found);
+                    try
+                    {
+                        Save(file, found);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        // A c3.json beside a launcher in a folder only
+                        // administrators write to: this start still has the
+                        // folder, the next one asks again.
+                        dialogs.Message(C3LauncherTexts.NotSaved(file, exception.Message));
+                    }
                     gameRoot = found;
                     return Outcome.Start;
                 }
-                dialogs.Message($"{picked} has no {C3GameRoot.Marker}.\nPick the Cossacks 3 folder, the one that holds its data folder.");
+                dialogs.Message(C3LauncherTexts.WrongFolder(picked, C3GameRoot.Marker));
             }
         }
 
@@ -380,19 +494,21 @@ namespace C3Launcher
             if (!string.IsNullOrEmpty(environment)) return (environment, null);
 
             foreach (string file in ConfigFiles(commandLine, directory))
-                if (Read(file, GameRootKey) is { ValueKind: JsonValueKind.String } root)
-                    return (root.GetString(), file);
+                if (Read(file, GameRootKey) is { Type: JTokenType.String } root)
+                    return ((string?)root, file);
             return (null, null);
         }
 
         // The player's files that exist, the one whose keys win first.
-        private static IEnumerable<string> ConfigFiles(C3CommandLine commandLine, string directory)
+        private static IEnumerable<string> ConfigFiles(C3CommandLine commandLine, string directory) =>
+            ConfigFiles(directory, commandLine.Has("c3-config") ? Path.GetFullPath(commandLine.Required("c3-config")) : null);
+
+        private static IEnumerable<string> ConfigFiles(string directory, string? named = null)
         {
-            bool named = commandLine.Has("c3-config");
             string?[] files =
             {
-                named ? Path.GetFullPath(commandLine.Required("c3-config")) : Path.Combine(directory, "c3.json"),
-                named ? null : UserConfig(),
+                named ?? Path.Combine(directory, "c3.json"),
+                named != null ? null : UserConfig(),
                 Path.Combine(directory, "c3.default.json")
             };
             foreach (string? file in files)
@@ -448,17 +564,18 @@ namespace C3Launcher
             return directory == null ? null : Path.Combine(directory, "c3.json");
         }
 
-        private static JsonElement? Read(string file, string key)
+        // Parsed as the player parses it (C3ConfigSources), so both accept
+        // the same files.
+        private static JToken? Read(string file, string key)
         {
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(file), new JsonDocumentOptions
+            try
             {
-                CommentHandling = JsonCommentHandling.Skip,
-                AllowTrailingCommas = true
-            });
-            foreach (JsonProperty property in document.RootElement.EnumerateObject())
-                if (property.NameEquals(key))
-                    return property.Value.Clone();
-            return null;
+                return JObject.Parse(File.ReadAllText(file))[key];
+            }
+            catch (Newtonsoft.Json.JsonException exception)
+            {
+                throw new Newtonsoft.Json.JsonException($"{file} is not a JSON object: {exception.Message}", exception);
+            }
         }
 
         private static void Save(string file, string gameRoot)

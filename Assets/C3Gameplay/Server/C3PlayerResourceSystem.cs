@@ -21,6 +21,10 @@ namespace C3Gameplay
         private EntityQuery clocks;
         private ulong lastConsumptionTick;
 
+        // How much of a country's delivery goes to its truce instead of its
+        // stock (C3TreatySystem). The statistics still count all of it.
+        internal System.Func<uint, C3ResourceKind, int, int>? Levy { get; set; }
+
         protected override void OnCreate()
         {
             clocks = GetEntityQuery(ComponentType.ReadOnly<C3SimulationClock>());
@@ -128,7 +132,8 @@ namespace C3Gameplay
                     C3ResourceDeliveryRequest request = requests[index];
                     if (request.Source == C3ResourceStatistic.None)
                         throw new System.InvalidOperationException("A resource delivery must name its source.");
-                    ledger.Credit(request.Kind, request.Amount);
+                    ledger.Credit(request.Kind, request.Amount -
+                        (Levy?.Invoke(ledger.PlayerSlot, request.Kind, request.Amount) ?? 0));
                     statistics?.ChangeResource(request.Source, request.Kind, request.Amount);
                 }
 

@@ -222,8 +222,31 @@ namespace C3Runtime
             return (wouldBlock, brokenPipe, timedOut);
         }
 
-        private static string Describe(int error) =>
-            $"{Marshal.PtrToStringAnsi(C3Proc.c3proc_strerror(error))} ({error})";
+        // Windows words an error in the system's own code page, which for a
+        // Russian or a Turkish one is not UTF-8.
+        private static string Describe(int error)
+        {
+            IntPtr text = C3Proc.c3proc_strerror(error);
+            int length = 0;
+            while (text != IntPtr.Zero && Marshal.ReadByte(text, length) != 0) length++;
+            if (length == 0) return $"error {error}";
+            var bytes = new byte[length];
+            Marshal.Copy(text, bytes, 0, length);
+            try { return $"{new UTF8Encoding(false, true).GetString(bytes)} ({error})"; }
+            catch (ArgumentException) { }
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            var wide = new char[length];
+            int count = MultiByteToWideChar(0, 0, bytes, length, wide, length);
+            if (count > 0) return $"{new string(wide, 0, count)} ({error})";
+#endif
+            return $"error {error}";
+        }
+
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        [DllImport("kernel32", CharSet = CharSet.Unicode)]
+        private static extern int MultiByteToWideChar(uint codePage, uint flags, byte[] bytes, int length,
+            [Out] char[] text, int size);
+#endif
 
         private static IntPtr Utf8(string text, List<IntPtr> strings)
         {

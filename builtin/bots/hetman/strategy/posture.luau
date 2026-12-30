@@ -19,6 +19,8 @@ export type Context = {
    plan: string,
    -- The plan keeps the army home: no pressure, no all-in.
    held: boolean,
+   -- The common hour of attack has come and the town is safe.
+   wave: boolean,
    peace_end: number,
    pushing: boolean,
    push_odds: number,
@@ -125,7 +127,7 @@ local function score_all(ctx: Context): Scores
    local u_home = math.clamp(threat / math.max(100, own * 0.6), 0, 1)
    local u_rush = if profile == "rush"
       then 1
-      elseif profile == "raider" and threat > 0 then 0.7
+      elseif profile == "raider" and threat > 0 then (if rel >= levels.strike then 0.15 else 0.7)
       else 0
    local u_outnumbered = math.clamp((press_gate * 1.18 - rel) / 0.45, 0, 1)
    local defend = 14 + u_home * 40 + u_rush * 48 + u_outnumbered * 26
@@ -261,6 +263,7 @@ function posture.think(ctx: Context): Posture
       not urgent_defend
       and not urgent_boom_punish
       and not peace_ended
+      and not (ctx.wave and posture.current ~= "all_in")
       and now - scored_at < RESCORE_SECONDS
    then
       return posture.current
@@ -268,6 +271,10 @@ function posture.think(ctx: Context): Posture
    scored_at = now
 
    local scores = score_all(ctx)
+   if ctx.wave then
+      scores.all_in, scores.defend = 100, 0
+      scores.pressure, scores.boom = 0, 0
+   end
 
    local current: Posture = posture.current
    local best: Posture = current
@@ -284,6 +291,7 @@ function posture.think(ctx: Context): Posture
    consider("defend", scores.defend)
 
    local can_switch = urgent_defend
+      or ctx.wave
       or urgent_boom_punish
       or peace_ended
       or (now - posture.since >= MIN_HOLD_SECONDS)

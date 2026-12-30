@@ -211,15 +211,29 @@ namespace C3Replication
                 AnimationCycles = GetComponentLookup<C3AnimationRuntime>(true)
             }.Schedule(activeEntities.Length, 64, Dependency);
             Dependency.Complete();
-            new CollectMovementJob
+            new SortMovementJob
             {
                 Active = active,
                 Retired = retiredMovements.AsArray(),
-                Publications = movementPublications.AsArray(),
                 ChangedSlots = changedMovementSlots,
-                Movements = publishedMovements,
-                Paths = publishedMovementPaths,
+                Movements = publishedMovements
+            }.Run();
+            if (changedMovementSlots.Length == 0) return;
+            var fill = new FillMovementJob
+            {
+                Publications = movementPublications.AsArray(),
+                ChangedSlots = changedMovementSlots.AsArray(),
+                Movements = publishedMovements.AsArray(),
                 Vision = Vision.Entries
+            };
+            if (C3SimulationDeterminism.ForceSequential(EntityManager)) fill.Run(changedMovementSlots.Length);
+            else fill.Schedule(changedMovementSlots.Length, 32).Complete();
+            new CollectPathsJob
+            {
+                Publications = movementPublications.AsArray(),
+                ChangedSlots = changedMovementSlots.AsArray(),
+                Movements = publishedMovements.AsArray(),
+                Paths = publishedMovementPaths
             }.Run();
         }
 
@@ -758,15 +772,12 @@ namespace C3Replication
         }
 
         [BurstCompile]
-        private struct CollectMovementJob : IJob
+        private struct SortMovementJob : IJob
         {
             public NativeParallelHashSet<Entity> Active;
             [ReadOnly] public NativeArray<Entity> Retired;
-            [ReadOnly] public NativeArray<C3MovementPublication> Publications;
             public NativeList<int> ChangedSlots;
             public NativeList<C3PublishedMovement> Movements;
-            public NativeList<float2> Paths;
-            [ReadOnly] public NativeParallelHashMap<Entity, C3VisionEntry> Vision;
 
             public void Execute()
             {
@@ -775,25 +786,52 @@ namespace C3Replication
 
                 // Slot order, as the publications are.
                 ChangedSlots.Sort();
-                foreach (int slot in ChangedSlots)
-                {
-                    C3MovementPublication publication = Publications[slot];
-                    int start = Paths.Length;
-                    if (publication.Key.Has(C3MovementKeyFlags.NewPath))
-                    {
-                        foreach (float2 point in publication.SentPath) Paths.Add(point);
-                    }
+                Movements.ResizeUninitialized(ChangedSlots.Length);
+            }
+        }
 
-                    Movements.Add(new C3PublishedMovement
-                    {
-                        EntityId = publication.EntityId,
-                        Key = publication.Key,
-                        PathStart = start,
-                        PathCount = Paths.Length - start,
-                        Interest = Vision.TryGetValue(publication.Entity, out C3VisionEntry entry)
-                            ? entry.InterestTeams
-                            : ulong.MaxValue
-                    });
+        // Each changed walker's published key, all but its path's place.
+        [BurstCompile]
+        private struct FillMovementJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<C3MovementPublication> Publications;
+            [ReadOnly] public NativeArray<int> ChangedSlots;
+            [WriteOnly] public NativeArray<C3PublishedMovement> Movements;
+            [ReadOnly] public NativeParallelHashMap<Entity, C3VisionEntry> Vision;
+
+            public void Execute(int index)
+            {
+                C3MovementPublication publication = Publications[ChangedSlots[index]];
+                Movements[index] = new C3PublishedMovement
+                {
+                    EntityId = publication.EntityId,
+                    Key = publication.Key,
+                    PathCount = publication.Key.Has(C3MovementKeyFlags.NewPath) ? publication.SentPath.Length : 0,
+                    Interest = Vision.TryGetValue(publication.Entity, out C3VisionEntry entry)
+                        ? entry.InterestTeams
+                        : ulong.MaxValue
+                };
+            }
+        }
+
+        // The paths of the keys that carry one, one after another.
+        [BurstCompile]
+        private struct CollectPathsJob : IJob
+        {
+            [ReadOnly] public NativeArray<C3MovementPublication> Publications;
+            [ReadOnly] public NativeArray<int> ChangedSlots;
+            public NativeArray<C3PublishedMovement> Movements;
+            public NativeList<float2> Paths;
+
+            public void Execute()
+            {
+                for (int index = 0; index < ChangedSlots.Length; index++)
+                {
+                    C3PublishedMovement movement = Movements[index];
+                    movement.PathStart = Paths.Length;
+                    Movements[index] = movement;
+                    if (movement.PathCount == 0) continue;
+                    foreach (float2 point in Publications[ChangedSlots[index]].SentPath) Paths.Add(point);
                 }
             }
         }

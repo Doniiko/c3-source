@@ -15,8 +15,7 @@ namespace C3Gameplay
     {
         private void HandleDestroyedMines(ulong tick)
         {
-            using NativeArray<Entity> mineEntities = mines.ToEntityArray(
-                Allocator.Temp);
+            using NativeList<Entity> mineEntities = MinesWithWork(exits: false);
             foreach (Entity mine in mineEntities)
             {
                 C3MineRuntime runtime = EntityManager.GetComponentData<

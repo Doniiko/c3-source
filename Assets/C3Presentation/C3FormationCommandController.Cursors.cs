@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using C3Gameplay;
 using C3Navigation;
 using C3Objects;
+using C3Terrain;
 using C3UI.Screens.CustomGame;
 using C3World;
 using Unity.Burst;
@@ -54,6 +55,13 @@ namespace C3Presentation
             }
             Mouse mouse = Mouse.current;
             Camera camera = CommandCamera;
+            // The arrow at the screen's edge comes before everything under it.
+            if (mouse != null && camera != null && camera.GetComponent<C3TerrainCameraController>() is { } view &&
+                C3GameCursorSet.Scroll(view.EdgeScroll) is { } arrow)
+            {
+                cursors.Set(arrow);
+                return;
+            }
             if (mouse == null || camera == null || unitControl.IsWorldInputBlocked(mouse.position.ReadValue()))
             {
                 // Set every frame, so leaving a grip brings the game's back.
@@ -100,7 +108,7 @@ namespace C3Presentation
 
             EntityManager entities = client.World.EntityManager;
             cursorPeasantSelected = (SelectedCursorFlags() & CursorSelection.Peasant) != 0;
-            Entity target = CursorTarget(camera, mouse.position.ReadValue());
+            Entity target = CursorTarget(camera, mouse.position.ReadValue(), Time.unscaledTimeAsDouble);
             cursorEntity = target;
             if (interaction == C3CommandInteraction.Guard)
             {
@@ -115,10 +123,11 @@ namespace C3Presentation
             cursors.Set(ContextCursor(target, camera, mouse.position.ReadValue()));
         }
 
-        private Entity CursorTarget(Camera camera, Vector2 pointer)
+        // hoverTime: see C3CursorPickCache; an order gives none.
+        private Entity CursorTarget(Camera camera, Vector2 pointer, double hoverTime = double.NaN)
         {
             return cursorPick.Pick(picker, client.World.EntityManager, cursorObjects, camera, pointer,
-                C3PickTargets.Cursor, cursorPriority, DiplomacyStamp());
+                C3PickTargets.Cursor, cursorPriority, DiplomacyStamp(), hoverTime);
         }
 
         // Diplomacy decides who the cursor may attack.

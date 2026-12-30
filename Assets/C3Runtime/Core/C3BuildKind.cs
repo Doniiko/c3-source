@@ -53,9 +53,48 @@ namespace C3Runtime
 
         public static string ShortCommit => Commit == UnknownCommit ? Commit : Commit[..Math.Min(7, Commit.Length)];
 
-        // What a player quotes in a bug report: the build's version, kind and commit.
-        public static string Version =>
+        // The number a build was released under, such as E1.0.01, which the
+        // release script writes beside the game's files (Build/Server/publish.ps1);
+        // null for a build that was never released.
+        public const string ReleaseFile = "c3-release.txt";
+        [C3ProcessShared("the build's release number, the same for every game")]
+        private static string? release;
+
+        public static string? Release
+        {
+            get
+            {
+                release ??= ReadRelease();
+                return release.Length != 0 ? release : null;
+            }
+        }
+
+        private static string ReadRelease()
+        {
+            if (Application.isEditor) return string.Empty;
+            try
+            {
+                string text = System.IO.File.ReadAllText(System.IO.Path.Combine(Application.streamingAssetsPath, ReleaseFile)).Trim();
+                return System.Text.RegularExpressions.Regex.IsMatch(text, @"^E[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{2,3}$") ? text : string.Empty;
+            }
+            catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
+            {
+                return string.Empty;
+            }
+        }
+
+        // The released build's coordinator; null for a build of no release.
+        [C3ProcessShared("the released build's coordinator, the same for every game")]
+        private static C3ServerPin? server;
+        public static C3ServerPin? Server => server;
+
+        // What a player quotes in a bug report: the release's number, else
+        // the build's version, kind and commit.
+        public static string Version => Release ??
             $"{Application.version} ({Kind.ToString().ToLowerInvariant()}) · {ShortCommit}";
+
+        // The same in the match's corner, without the kind.
+        public static string ShortVersion => Release ?? $"{Application.version} · {ShortCommit}";
 
         private static string ReadCommit()
         {
@@ -97,6 +136,12 @@ namespace C3Runtime
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         [C3ProcessShared("the build identity, logged once per OS process")]
-        private static void LogBuild() => Debug.Log($"C3 build: {Version}, kind {Kind}, commit {Commit}.");
+        private static void LogBuild()
+        {
+            // Read here, on the main thread: the coordinator's connections ask for it on others.
+            if (!Application.isEditor)
+                server = C3ServerPin.Read(System.IO.Path.Combine(Application.streamingAssetsPath, C3ServerPin.FileName));
+            Debug.Log($"C3 build: {Version}, kind {Kind}, commit {Commit}, {(server != null ? "encrypted coordinator" : "no coordinator's certificate")}.");
+        }
     }
 }

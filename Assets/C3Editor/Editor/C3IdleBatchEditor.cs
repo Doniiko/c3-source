@@ -15,8 +15,8 @@ using Debug = UnityEngine.Debug;
 // idle; a throttled one sleeps, but then a CLI command waits seconds for its
 // next tick. An idle tick here sleeps instead, in short slices that end as
 // soon as a CLI request waits for the main thread.
-// Anything under way keeps full speed: Play Mode (every Director run and
-// proof plays), compiling, importing, a test run and a CLI command.
+// Anything under way keeps full speed: Play Mode, compiling, importing and
+// a CLI command.
 // C3_EDITOR_IDLE_SLEEP=0 turns it off.
 // The CLI server raises no event when a request arrives and exposes neither
 // its main-thread queue nor its command count, so both are read by
@@ -67,8 +67,7 @@ internal static class C3IdleBatchEditor
     private static bool Busy()
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
-            EditorApplication.isUpdating || C3TestSettingsSandbox.RunActive ||
-            C3Director.Status.StartsWith("running", StringComparison.Ordinal))
+            EditorApplication.isUpdating)
             return true;
 
         object? current = server!.GetValue(null);

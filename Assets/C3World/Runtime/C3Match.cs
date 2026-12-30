@@ -584,6 +584,7 @@ namespace C3World
 
         private void OnServerDisconnected(string reason)
         {
+            UnityEngine.Debug.Log($"C3 match: connection to the server process ended: {reason}");
             if (end.TrySetResult($"The connection to the server process was lost ({reason}).\n" + process.LastOutput()))
             {
                 Client.Reporting?.Left(process.Exited.IsCompleted ? C3MatchLeft.HostGone : C3MatchLeft.LostConnection);
@@ -660,6 +661,7 @@ namespace C3World
 
         private void OnMatchEnded(string reason)
         {
+            UnityEngine.Debug.Log($"C3 match: the server ended the match: {reason}");
             if (end.TrySetResult($"The server ended the match: {reason}"))
             {
                 Client.Reporting?.Left(C3MatchLeft.HostGone);
@@ -668,6 +670,7 @@ namespace C3World
 
         private void OnServerDisconnected(string reason)
         {
+            UnityEngine.Debug.Log($"C3 match: connection to the server ended: {reason}");
             if (!end.TrySetResult($"The connection to the server was lost ({reason}).")) return;
             ConnectionLost = true;
             Client.Reporting?.Left(C3MatchLeft.LostConnection);
@@ -727,6 +730,7 @@ namespace C3World
         public bool IsLiveSpectator => playback.IsLiveStream;
         public uint DelaySeconds => playback.DelaySeconds;
         public string? StreamFailure => playback.Stream?.Failure;
+        public C3SpectatorRejectReason? StreamRejection => playback.Stream?.Rejection;
 
         public void SendSpectatorChat(string text) => playback.Stream?.SendChat(text);
 

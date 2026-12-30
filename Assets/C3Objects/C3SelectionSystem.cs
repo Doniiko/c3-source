@@ -19,6 +19,7 @@ using Unity.Profiling;
 using Unity.Transforms;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 using C3Replication;
 
 namespace C3Objects
@@ -41,6 +42,14 @@ namespace C3Objects
         private const double DragSeconds = 0.1;
         private const float SweepPixels = 32f;
         private const double DoubleClickSeconds = 0.5;
+        // A press that meets nothing drawn still means the player's own unit
+        // this near it, at interface scale 1: a pick meets the drawn
+        // triangles alone, a few pixels wide on a unit seen from afar, where
+        // the original's pick boxes stand wider than their units.
+        private static readonly float[] NearMissPixels = { 4f, 8f };
+        // A left press while the right button was still down counts once that
+        // lets go, if it does this soon: two quick clicks overlapped.
+        private const double OverlappedPressSeconds = 0.3;
         // Pressing through to a force click rolls the finger a little, often
         // past the drag threshold; a rectangle this small still counts as the
         // click.
@@ -111,6 +120,14 @@ namespace C3Objects
         private PointerOwner pointerOwner;
         private Vector2 pressScreenPosition;
         private double pressTime;
+        // Where and when the left button went down with the right one held.
+        // A selection without a process (a test) reads the mouse alone.
+        private C3MouseEdges Edges => process?.MouseEdges ?? (plainEdges ??= new C3MouseEdges());
+        private C3MouseEdges? plainEdges;
+        private Vector2? overlappedPress;
+        private double overlappedPressTime;
+        // What the gesture's press selected; null on open ground.
+        private Entity pressHit;
         private Vector3 pressWorldPosition;
         private bool hasPressWorldPosition;
         private bool dragging;
@@ -842,20 +859,67 @@ namespace C3Objects
         internal void ProcessInput(Mouse mouse, Camera camera)
         {
             bool forceClick = process?.Trackpad.TakeForceClick() ?? false;
+            Vector2 mousePosition = mouse.position.ReadValue();
             if (mouse.middleButton.isPressed || mouse.rightButton.isPressed)
             {
                 CancelGesture();
+                if (mouse.middleButton.isPressed) overlappedPress = null;
+                else if (mouse.leftButton.wasPressedThisFrame && !mouse.rightButton.wasPressedThisFrame)
+                    (overlappedPress, overlappedPressTime) =
+                        (Edges.Press(mouse, MouseButton.Left), UnityEngine.Time.unscaledTimeAsDouble);
                 return;
             }
 
-            Vector2 mousePosition = mouse.position.ReadValue();
-            if (mouse.leftButton.wasPressedThisFrame)
+            // The frame that lets the right button go still completes its
+            // order, for the units selected as it began: a press in it waits
+            // for the next one.
+            if (mouse.rightButton.wasReleasedThisFrame)
             {
-                BeginGesture(camera, mousePosition);
+                if (mouse.leftButton.wasPressedThisFrame)
+                {
+                    ResetGesture();
+                    (overlappedPress, overlappedPressTime) =
+                        (Edges.Press(mouse, MouseButton.Left), UnityEngine.Time.unscaledTimeAsDouble);
+                    return;
+                }
+            }
+            else if (overlappedPress is { } overlapped)
+            {
+                overlappedPress = null;
+                if (!mouse.leftButton.wasPressedThisFrame &&
+                    UnityEngine.Time.unscaledTimeAsDouble - overlappedPressTime <= OverlappedPressSeconds)
+                {
+                    BeginGesture(camera, overlapped);
+                    if (!mouse.leftButton.isPressed)
+                    {
+                        if (pointerOwner == PointerOwner.World) CompleteGesture();
+                        ResetGesture();
+                        return;
+                    }
+                }
             }
 
-            if (pointerOwner == PointerOwner.World && !forceClicked &&
-                (mouse.leftButton.isPressed || mouse.leftButton.wasReleasedThisFrame))
+            // Each press and release where it happened: in a long frame the
+            // hand has moved on by its end, and the frame may let one press go
+            // and start the next.
+            foreach (C3MouseEdges.Edge edge in Edges.Of(mouse, MouseButton.Left))
+            {
+                if (edge.Down)
+                {
+                    BeginGesture(camera, edge.Position);
+                    continue;
+                }
+
+                if (pointerOwner == PointerOwner.World)
+                {
+                    if (!forceClicked) UpdateGesture(camera, edge.Position);
+                    CompleteGesture();
+                }
+
+                ResetGesture();
+            }
+
+            if (pointerOwner == PointerOwner.World && !forceClicked && mouse.leftButton.isPressed)
             {
                 UpdateGesture(camera, mousePosition);
             }
@@ -874,18 +938,6 @@ namespace C3Objects
                 ApplyClick(camera);
                 forceClickGesture = false;
             }
-
-            if (!mouse.leftButton.wasReleasedThisFrame)
-            {
-                return;
-            }
-
-            if (pointerOwner == PointerOwner.World)
-            {
-                CompleteGesture();
-            }
-
-            ResetGesture();
         }
 
         private void BeginGesture(Camera camera, Vector2 mousePosition)
@@ -982,6 +1034,14 @@ namespace C3Objects
                 return;
             }
 
+            // A click whose hand slipped into a small box over nothing keeps
+            // what its press selected.
+            if (moved < SweepPixels && pressHit != Entity.Null && EntityManager.Exists(pressHit) &&
+                picked.Length <= (Keyboard.current?.shiftKey.isPressed ?? appendGesture ? gestureBase.Length : 0))
+            {
+                return;
+            }
+
             ApplySelection(picked.AsArray(), append: false);
         }
 
@@ -1023,7 +1083,7 @@ namespace C3Objects
                 return;
             }
 
-            Entity hit = cursorPicked.Count > 0 ? cursorPicked[0] : Entity.Null;
+            Entity hit = cursorPicked.Count > 0 ? cursorPicked[0] : PickNearMiss(camera);
             double currentTime = UnityEngine.Time.timeAsDouble;
             // A walking unit leaves the first press's spot: a second press
             // there that finds nothing, or a unit of the same type and owner,
@@ -1102,9 +1162,35 @@ namespace C3Objects
             }
 
             lastClickEntity = hit;
+            pressHit = hit;
             lastClickScreenPosition = pressScreenPosition;
             lastClickTime = currentTime;
             ApplySelection(picked.AsArray(), appendGesture);
+        }
+
+        // The player's own unit or ship drawn nearest a press that met
+        // nothing, within NearMissPixels; null when none is.
+        private Entity PickNearMiss(Camera camera)
+        {
+            foreach (float pixels in NearMissPixels)
+            {
+                float radius = pixels * Process.UiScale.Multiplier;
+                for (int step = 0; step < 8; step++)
+                {
+                    float angle = step * (math.PI / 4f);
+                    cursorPicked.Clear();
+                    if (!Picker.PickUnderCursor(EntityManager, allSelectable, camera,
+                            pressScreenPosition + radius * new Vector2(math.cos(angle), math.sin(angle)),
+                            C3PickTargets.AllObjects, cursorPicked) || cursorPicked.Count == 0) continue;
+                    Entity near = cursorPicked[0];
+                    if (EntityManager.GetComponentData<C3Owner>(near).PlayerIndex == InterfacePlayerIndex &&
+                        EntityManager.GetComponentData<C3Selectable>(near).Group is
+                            C3SelectionGroup.LandUnit or C3SelectionGroup.Ship)
+                        return near;
+                }
+            }
+
+            return Entity.Null;
         }
 
         private bool SameTypeAndOwner(Entity first, Entity second)
@@ -1540,6 +1626,7 @@ namespace C3Objects
         private void ResetGesture()
         {
             legacyForeignHit = Entity.Null;
+            pressHit = Entity.Null;
             rectangleOverlay?.Hide();
             pointerOwner = PointerOwner.None;
             dragging = false;

@@ -19,7 +19,10 @@ namespace C3Terrain
         private const float SceneScaleY = 2f;
         private const float MiddleDragThreshold = 2f;
         internal const float MinimumHeight = 5f;
-        internal const float MaximumHeight = 125f;
+        // The original stops at OriginalHeight; the wheel and the keys go on
+        // to twice that. Overviews and the arrival keep the original's.
+        internal const float OriginalHeight = 125f;
+        internal const float MaximumHeight = 2f * OriginalHeight;
         // Exponential approach rate toward the target pose, per second: the
         // camera's path depends on elapsed time, not on the frame rate.
         private const float Smoothing = 10f;
@@ -35,6 +38,29 @@ namespace C3Terrain
         internal const float FreeLookDegreesPerPixel = 0.07f;
         // Photo mode's arrow keys, degrees a second: slow enough to frame a shot.
         private const float PhotoTurnSpeed = 30f;
+        // The original's camera, logged in its own game frame by frame.
+        // Arrow keys and the screen's edges move it at once at a constant
+        // speed that grows with its height, and it stops CoastSeconds after
+        // the last of them. The factors are its scroll speed sliders times 4.
+        internal const float CoastSeconds = 0.1f;
+        private const float KeyScrollFactor = 2f;
+        private const float EdgeScrollFactor = 2.72f;
+        private const float ScrollSpeedAtGround = 2.916f;
+        private const float ScrollSpeedPerHeight = 0.1046f;
+        // A point pressed on the minimap: there at a constant speed, in this time.
+        internal const float GlideDuration = 0.125f;
+        // One wheel notch changes the height by this, at once.
+        internal const float WheelHeightStep = 2f;
+        // Above the original's height, where a step shows less.
+        internal const float HighWheelHeightStep = 5f;
+        private const float WindowsNotch = 120f;
+        // A middle drag moves the camera one unit per this many pixels.
+        internal const float DragPixelsAcross = 60f;
+        internal const float DragPixelsAlong = 45f;
+        // The bands along the screen's edges that scroll, and the corner
+        // squares that scroll both ways.
+        internal const float EdgeBand = 8f;
+        internal const float EdgeCorner = 24f;
         // A turn released this close to the default heading settles on it.
         private const float HomeHeadingSnap = 10f;
 
@@ -42,7 +68,6 @@ namespace C3Terrain
         [SerializeField] private float fastMultiplier = 3f;
         [SerializeField] private float zoomSpeed = 18f;
         [SerializeField] private float keyRotationSpeed = 90f;
-        [SerializeField] private float edgePanSize = 16f;
         // Narrow top edge-scroll band while a top menu bar is visible, so
         // pointing at the bar strip does not pan the camera.
         internal const float TopBarEdgePanSize = 2f;
@@ -66,7 +91,13 @@ namespace C3Terrain
         private bool middleDragging;
         private bool middleOrbitGesture;
         private Vector2 middlePressPosition;
+        // Where the pointer was in the last frame of a middle drag.
+        private Vector2 middleDragPosition;
         private Vector3 middleAnchorPoint;
+        // Scrolling by keys and edges: its last velocity, and how long the
+        // camera still coasts on it.
+        private Vector3 scrollVelocity;
+        private float coastLeft;
         private float orbitDistance;
         private Camera? targetCamera;
         private bool arriving;
@@ -88,6 +119,8 @@ namespace C3Terrain
         private Quaternion smoothStartRotation;
         private float smoothElapsed = SmoothMoveDuration;
         private float smoothDuration = SmoothMoveDuration;
+        // At a constant speed, rather than easing in and out.
+        private bool smoothLinear;
 
         private Camera TargetCamera =>
             targetCamera != null
@@ -126,7 +159,7 @@ namespace C3Terrain
 
         private bool unrestricted;
         public float FreeFocusMargin { get; set; }
-        internal const float FreeMaximumHeight = 4f * MaximumHeight;
+        internal const float FreeMaximumHeight = 4f * OriginalHeight;
         private const float FreeClearance = 3f;
         private float LowestHeight => !Unrestricted ? MinimumHeight
             : Ground != null ? Ground.Height(transform.position.x, transform.position.z) + FreeClearance
@@ -139,6 +172,10 @@ namespace C3Terrain
         // also waits for a drag on the interface to end.
         public System.Func<Vector2, bool>? IsInputBlocked { get; set; }
 
+        // Interface that leaves the wheel and the middle button to the
+        // camera: the minimap, unless it zooms itself.
+        public System.Func<Vector2, bool>? IsCameraPointer { get; set; }
+
         public System.Func<bool>? IsKeyboardBlocked { get; set; }
 
         // The session's interface: an open modal stops the camera's input,
@@ -149,6 +186,10 @@ namespace C3Terrain
         // While a replay follows a player's camera: a pointer resting at the
         // screen edge would otherwise end the follow by accident.
         public bool EdgeScrollingPaused { get; set; }
+
+        // Where the pointer at the screen's edge scrolls to this frame: right
+        // and up are 1, left and down -1; zero while it does not.
+        public Vector2Int EdgeScroll { get; private set; }
 
         // While a client script holds the camera: it keeps the pose set from
         // outside, unclamped and uneased, reads no input, and the game's own
@@ -294,14 +335,17 @@ namespace C3Terrain
         private void Snap(Vector3 position, Quaternion rotation)
         {
             smoothElapsed = smoothDuration;
+            coastLeft = 0f;
             transform.SetPositionAndRotation(position, rotation);
             targetPosition = appliedPosition = position;
             targetRotation = appliedRotation = rotation;
         }
 
-        private void SmoothMove(Vector3 position, Quaternion rotation, float duration = SmoothMoveDuration)
+        private void SmoothMove(Vector3 position, Quaternion rotation, float duration = SmoothMoveDuration, bool linear = false)
         {
             smoothDuration = duration;
+            smoothLinear = linear;
+            coastLeft = 0f;
             smoothStartPosition = transform.position;
             smoothStartRotation = transform.rotation;
             targetPosition = position;
@@ -364,7 +408,7 @@ namespace C3Terrain
             Vector3 point,
             int mapWidth,
             int mapHeight,
-            bool smooth = false, float duration = SmoothMoveDuration)
+            bool smooth = false, float duration = SmoothMoveDuration, bool linear = false)
         {
             if (mapWidth <= 0 || mapHeight <= 0 || Scripted)
             {
@@ -391,7 +435,7 @@ namespace C3Terrain
             position.y = from.y;
             if (smooth)
             {
-                SmoothMove(position, transform.rotation, duration);
+                SmoothMove(position, transform.rotation, duration, linear);
             }
             else
             {
@@ -399,13 +443,19 @@ namespace C3Terrain
             }
         }
 
+        // To a point pressed on the minimap, as the original goes there. Asked
+        // again on the way, as a drag does every frame, it sets off anew from
+        // where it is, and so follows the pointer smoothly, close behind.
+        public void GlideToWorldPoint(Vector3 point, int mapWidth, int mapHeight) =>
+            CenterOnWorldPoint(point, mapWidth, mapHeight, smooth: true, GlideDuration, linear: true);
+
         // The camera holds the arrival's first view, without input, until
         // start completes: a multiplayer match arrives at its shared start.
         public async Task PlayArrivalAsync(Vector3 focusPoint, float duration, Task start,
             CancellationToken cancellationToken)
         {
             Vector3 destination = transform.position;
-            float extraHeight = Mathf.Min(Mathf.Max(0, MaximumHeight - destination.y),
+            float extraHeight = Mathf.Min(Mathf.Max(0, OriginalHeight - destination.y),
                 Mathf.Max(0, destination.y - focusPoint.y) * 0.35f);
             Vector3 origin = destination - transform.forward * (extraHeight / Mathf.Max(0.001f, -transform.forward.y));
             arriving = true;
@@ -455,12 +505,14 @@ namespace C3Terrain
                 Snap(transform.position, transform.rotation);
             }
 
+            EdgeScroll = Vector2Int.zero;
             if (arriving || Scripted)
             {
                 return;
             }
 
-            if (hasApplicationFocus && process != null)
+            // A script's or a measurement's pointer needs no focus.
+            if ((hasApplicationFocus || process?.InputFlow != null) && process != null)
             {
                 ReadInput(deltaTime, consumeMouseWheel, gestures);
             }
@@ -473,7 +525,8 @@ namespace C3Terrain
             if (smoothElapsed < smoothDuration)
             {
                 smoothElapsed = Mathf.Min(smoothElapsed + deltaTime, smoothDuration);
-                approach = Mathf.SmoothStep(0f, 1f, smoothElapsed / smoothDuration);
+                approach = smoothElapsed / smoothDuration;
+                if (!smoothLinear) approach = Mathf.SmoothStep(0f, 1f, approach);
                 fromPosition = smoothStartPosition;
                 fromRotation = smoothStartRotation;
             }
@@ -528,12 +581,15 @@ namespace C3Terrain
         {
             Keyboard keyboard = Keyboard.current;
             Mouse mouse = Mouse.current;
+            float coast = coastLeft;
+            coastLeft = 0f;
             if (Interface?.IsAnyModalOpen == true)
             {
                 ResetMiddleGesture();
                 return;
             }
-            bool pointerBlocked = mouse == null || IsInputBlocked?.Invoke(mouse.position.ReadValue()) == true;
+            bool overInterface = mouse == null || IsInputBlocked?.Invoke(mouse.position.ReadValue()) == true;
+            bool pointerBlocked = overInterface && (mouse == null || IsCameraPointer?.Invoke(mouse.position.ReadValue()) != true);
             bool keys = IsKeyboardBlocked?.Invoke() != true;
             // A drag that started over the world keeps going over the
             // interface and outside the window until its button comes up.
@@ -564,7 +620,7 @@ namespace C3Terrain
                 if (view.y < -0.001f)
                 {
                     Vector3 home = Home?.Invoke() ?? homePoint;
-                    Snap(home - view * ((MaximumHeight - home.y) / -view.y), transform.rotation);
+                    Snap(home - view * ((OriginalHeight - home.y) / -view.y), transform.rotation);
                 }
 
                 return;
@@ -596,12 +652,14 @@ namespace C3Terrain
                      (mousePosition - middlePressPosition).sqrMagnitude >=
                      MiddleDragThreshold * MiddleDragThreshold)
             {
-                // A pan grabs the ground under the press; a turn swings
-                // around the ground the view looks at.
+                // A pan moves with the pointer, and the free camera's grabs
+                // the ground under the press; a turn swings around the ground
+                // the view looks at.
                 // The free camera turns in place: at the horizon or the sky no
                 // ground lies at the centre of its view.
                 middleAnchorPoint = transform.position;
-                middleDragging = Unrestricted && middleOrbitGesture || TryGetWorldPoint(
+                middleDragPosition = middlePressPosition;
+                middleDragging = Unrestricted == middleOrbitGesture || TryGetWorldPoint(
                     middleOrbitGesture ? TargetCamera.pixelRect.center : middlePressPosition,
                     out middleAnchorPoint);
                 orbitDistance = Vector3.Distance(
@@ -692,40 +750,23 @@ namespace C3Terrain
                 Settings.Current.EdgeScrolling && !EdgeScrollingPaused &&
                 !keyboard.ctrlKey.isPressed && !keyboard.altKey.isPressed && !Process.Hotkeys.FiredThisFrame)
             {
-                Vector2 edgePosition = C3WindowFrame.EdgeScrollPosition(mousePosition);
-                // Corners can report the exact screen size.
-                if (edgePosition.x >= 0f && edgePosition.x <= Screen.width &&
-                    edgePosition.y >= 0f && edgePosition.y <= Screen.height)
-                {
-                    if (edgePosition.x <= edgePanSize)
-                    {
-                        movement.x -= 1f;
-                    }
-                    else if (edgePosition.x >= Screen.width - edgePanSize)
-                    {
-                        movement.x += 1f;
-                    }
-
-                    float topEdgePanSize = Interface?.IsTopBarVisible == true
-                        ? Mathf.Min(edgePanSize, TopBarEdgePanSize)
-                        : edgePanSize;
-                    if (edgePosition.y <= edgePanSize)
-                    {
-                        movement.y -= 1f;
-                    }
-                    else if (edgePosition.y >= Screen.height - topEdgePanSize)
-                    {
-                        movement.y += 1f;
-                    }
-                }
+                EdgeScroll = EdgeAt(C3WindowFrame.EdgeScrollPosition(mousePosition), new Vector2(Screen.width, Screen.height),
+                    Interface?.IsTopBarVisible == true, overInterface);
             }
 
+            // Arrow keys set the speed of both, as in the original.
+            bool byKeys = movement != Vector2.zero;
+            movement += EdgeScroll;
             if (movement.sqrMagnitude > 1f)
             {
                 movement.Normalize();
             }
 
-            float zoomSteps = Mathf.Abs(scroll) > 0.01f ? Mathf.Sign(scroll) : 0f;
+            // The wheel moves the view at once, also while it glides; the
+            // free camera's eases, by steps that grow with its height.
+            float zoomSteps = 0f;
+            if (Unrestricted) zoomSteps = Mathf.Abs(scroll) > 0.01f ? Mathf.Sign(scroll) : 0f;
+            else if (scroll != 0f) Shift(WheelShift(targetPosition, targetRotation, Notches(scroll)));
             if (keys && Process.Hotkeys.Held("camera:zoomin", keyboard))
             {
                 zoomSteps += KeyZoomStepsPerSecond * deltaTime;
@@ -744,10 +785,26 @@ namespace C3Terrain
 
             Vector3 targetForward = targetRotation * Vector3.forward;
             GroundAxes(targetRotation, out Vector3 forward, out Vector3 right);
+            if (Unrestricted)
+            {
+                targetPosition += (right * movement.x + forward * movement.y) * (KeySpeed(targetPosition.y, keyboard) * deltaTime);
+            }
+            else if (movement != Vector2.zero)
+            {
+                scrollVelocity = (right * movement.x + forward * movement.y) *
+                    ScrollSpeed(targetPosition.y, byKeys, byKeys && keyboard.shiftKey.isPressed);
+                Shift(scrollVelocity * deltaTime);
+                coastLeft = CoastSeconds;
+            }
+            else if (coast > 0f && smoothElapsed >= smoothDuration)
+            {
+                Shift(scrollVelocity * Mathf.Min(coast, deltaTime));
+                coastLeft = coast - deltaTime;
+            }
+
             Vector3 position = targetPosition;
             float heightScale = HeightScale(position.y);
             float speed = KeySpeed(position.y, keyboard);
-            position += (right * movement.x + forward * movement.y) * (speed * deltaTime);
 
             if (zoomSteps != 0f && targetForward.y < -0.001f)
             {
@@ -900,7 +957,7 @@ namespace C3Terrain
 
         // A two-finger double tap brings back the default view centred on the
         // ground under the pointer; another tap there toggles to the overview,
-        // from the highest view, and back.
+        // from the original's highest view, and back.
         private void SmartZoom(Vector2 pointer)
         {
             if (defaultFocalLength <= 0f || defaultViewOffset.y <= 0.001f ||
@@ -914,7 +971,7 @@ namespace C3Terrain
             Vector3 offset = defaultViewOffset;
             if (smartZoomOverview)
             {
-                offset *= Mathf.Max((MaximumHeight - point.y) / defaultViewOffset.y, 1f);
+                offset *= Mathf.Max((OriginalHeight - point.y) / defaultViewOffset.y, 1f);
             }
 
             TargetCamera.orthographic = false;
@@ -928,12 +985,47 @@ namespace C3Terrain
         {
             transform.position += shift;
             targetPosition += shift;
+            smoothStartPosition += shift;
         }
 
-        // Held camera keys add to a middle drag. Pan keys carry the grabbed
-        // point along with the camera; rotate keys turn about it, which keeps
-        // it under the cursor; raise and lower change the height, and the pan
-        // then brings the grabbed point back under the cursor.
+        // Unity reports a wheel's notch as 1 and a finer wheel's share of one
+        // as a fraction; a script's pointer turns it by Windows' 120.
+        internal static float Notches(float scroll) =>
+            Mathf.Abs(scroll) < WindowsNotch / 4f ? scroll : scroll / WindowsNotch;
+
+        // The wheel's step along the view, which keeps the ground at its
+        // centre; notches: up is positive and comes closer.
+        private Vector3 WheelShift(Vector3 position, Quaternion rotation, float notches)
+        {
+            Vector3 view = rotation * Vector3.forward;
+            if (view.y >= -0.001f) return Vector3.zero;
+            bool high = position.y > OriginalHeight + 0.01f || (notches < 0f && position.y > OriginalHeight - 0.01f);
+            float step = high ? HighWheelHeightStep : WheelHeightStep;
+            float height = Mathf.Clamp(position.y - notches * step * Settings.Current.CameraZoomSpeed,
+                LowestHeight, HighestHeight);
+            return view * ((height - position.y) / view.y);
+        }
+
+        // Which way a pointer at this point of the screen scrolls. The
+        // corner squares reach past the bands only over the world, so they
+        // take nothing from the minimap; a visible top bar leaves the top a
+        // narrow band and no corners.
+        internal static Vector2Int EdgeAt(Vector2 point, Vector2 screen, bool topBar, bool overInterface)
+        {
+            // Corners can report the exact screen size.
+            if (point.x < 0f || point.x > screen.x || point.y < 0f || point.y > screen.y) return Vector2Int.zero;
+            var edge = new Vector2Int(Side(point.x, screen.x, EdgeBand, EdgeBand),
+                Side(point.y, screen.y, EdgeBand, topBar ? TopBarEdgePanSize : EdgeBand));
+            var corner = new Vector2Int(Side(point.x, screen.x, EdgeCorner, EdgeCorner),
+                Side(point.y, screen.y, EdgeCorner, topBar ? TopBarEdgePanSize : EdgeCorner));
+            return corner.x != 0 && corner.y != 0 && (edge != Vector2Int.zero || !overInterface) ? corner : edge;
+
+            static int Side(float at, float size, float low, float high) => at <= low ? -1 : at >= size - high ? 1 : 0;
+        }
+
+        // Held camera keys add to a middle drag, and so does the wheel.
+        // Rotate keys turn about the ground under the pointer. The free
+        // camera's pan keeps the ground it grabbed under the pointer.
         private void UpdateDrag(
             Vector2 mousePosition,
             Vector2 mouseDelta,
@@ -952,7 +1044,8 @@ namespace C3Terrain
             Vector3 position = transform.position;
             float speed = KeySpeed(position.y, keyboard);
             GroundAxes(transform.rotation, out Vector3 forward, out Vector3 right);
-            Vector3 shift = (right * movement.x + forward * movement.y) * (speed * deltaTime);
+            float across = Unrestricted ? speed : ScrollSpeed(position.y, byKeys: true, keyboard.shiftKey.isPressed);
+            Vector3 shift = (right * movement.x + forward * movement.y) * (across * deltaTime);
             if (vertical != 0f)
             {
                 shift.y = Mathf.Clamp(position.y + vertical * speed * deltaTime, LowestHeight, HighestHeight) - position.y;
@@ -975,7 +1068,7 @@ namespace C3Terrain
                 return;
             }
 
-            if (turnDegrees != 0f)
+            if (turnDegrees != 0f && (Unrestricted || TryGetWorldPoint(mousePosition, out middleAnchorPoint)))
             {
                 Quaternion yawTurn = Quaternion.AngleAxis(turnDegrees, Vector3.up);
                 transform.SetPositionAndRotation(
@@ -984,7 +1077,19 @@ namespace C3Terrain
                 SyncAngles();
             }
 
-            UpdatePan(mousePosition);
+            if (Unrestricted)
+            {
+                UpdatePan(mousePosition);
+                return;
+            }
+
+            if (scroll != 0f) transform.position += WheelShift(transform.position, transform.rotation, Notches(scroll));
+            // As in the original, the same hand movement covers the same
+            // ground from every height.
+            GroundAxes(transform.rotation, out forward, out right);
+            Vector2 dragged = mousePosition - middleDragPosition;
+            middleDragPosition = mousePosition;
+            transform.position -= right * (dragged.x / DragPixelsAcross) + forward * (dragged.y / DragPixelsAlong);
         }
 
         // Photo mode's arrow keys (C3PhotoMode): heading and pitch in place,
@@ -1021,6 +1126,12 @@ namespace C3Terrain
             float speed = moveSpeed * Settings.Current.CameraMoveSpeed * HeightScale(height);
             return keyboard.shiftKey.isPressed ? speed * fastMultiplier : speed;
         }
+
+        // Across the ground, in units a second. fast: Shift with a camera
+        // key, which the original lacks.
+        private float ScrollSpeed(float height, bool byKeys, bool fast) =>
+            (ScrollSpeedAtGround + ScrollSpeedPerHeight * height) * (byKeys ? KeyScrollFactor : EdgeScrollFactor) *
+            Settings.Current.CameraMoveSpeed * (fast ? fastMultiplier : 1f);
 
         private static float HeightScale(float height) => Mathf.Max(height / 80f, 0.25f);
 

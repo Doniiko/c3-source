@@ -98,6 +98,107 @@ namespace C3UI.Screens.Lobby
         // The old layout window's width fitted to its content, in design
         // pixels; null for the expanded layout, which takes its host's.
         public float? FittedWidth { get; private set; }
+
+        // Leaving ends the room for everyone: its button says Close Room.
+        public bool LeavingCloses => ownsRoom && closesRoom;
+
+        // Where the room's Start (or Ready) and From save stand in place of
+        // its bottom row, whose height the columns take; the host has its
+        // own Leave. Null keeps them under the room.
+        private VisualElement? actionsHost;
+        public VisualElement? ActionsHost
+        {
+            set
+            {
+                if (actionsHost == value) return;
+                actionsHost = value;
+                MoveActions();
+            }
+        }
+
+        private void MoveActions()
+        {
+            if (actionsHost == null || layout.Count == 0) return;
+            actionsHost.Clear();
+            start.Size = C3ButtonSize.Large;
+            VisualElement save = this.Q("load-save");
+            actionsHost.Add(readyStatus);
+            actionsHost.Add(startHolder);
+            actionsHost.Add(fullReady);
+            actionsHost.Add(save);
+            this.Q("actions").style.display = DisplayStyle.None;
+            if (!expandedLayout) return;
+            // The expanded layout's columns have a set height (C3CustomGameV2.uxml):
+            // they and the rules under the map take what the row leaves.
+            this.Q("columns").style.height = 675 + ActionsRoom;
+            this.Q("rules").style.height = 375 + ActionsRoom;
+        }
+
+        private const float ActionsRoom = 60;
+        // The seats' rows before they scroll, in the expanded layout: the chat keeps the rest.
+        private const int MostSeatRows = 16;
+        private VisualElement startHolder = null!;
+
+        // A joiner's readiness: what it is now over the button that turns it
+        // on or off, and Fully ready on a button of its own. The host reads
+        // how many are ready.
+        private Label readyStatus = null!;
+        private C3Button fullReady = null!;
+        // The player turned its ready off itself; else the host's change did.
+        private bool ownUnready;
+        private bool readyDropped;
+
+        private void BuildReadiness()
+        {
+            readyStatus = new Label { name = "ready-status", enableRichText = false, pickingMode = PickingMode.Ignore };
+            readyStatus.AddToClassList("c3-lobby-ready-status");
+            readyStatus.style.display = DisplayStyle.None;
+            fullReady = new C3Button { name = "fully-ready" };
+            fullReady.SetCaptionKey("ui.lobby.fully_ready", "Fully ready");
+            fullReady.tooltip = text.Key("ui.lobby.fully_ready_hint", "Fully ready: kept whatever the host changes, even the map");
+            fullReady.style.display = DisplayStyle.None;
+            fullReady.clicked += () =>
+            {
+                if (room?.Player(self) is { } me) ReadyRequested?.Invoke(true, !me.FullyReady);
+            };
+            VisualElement row = startHolder.parent;
+            row.Insert(row.IndexOf(startHolder), readyStatus);
+            row.Insert(row.IndexOf(startHolder) + 1, fullReady);
+        }
+
+        private void ShowReadiness(C3LobbySnapshot snapshot, C3LobbyPlayer? before, C3LobbyPlayer? me)
+        {
+            bool joins = !controls && me is { } seated && snapshot.Seats[seated.Seat].Plays;
+            bool ready = joins && me!.Value.Ready, fully = joins && me!.Value.FullyReady;
+            if (ready || !joins) ownUnready = readyDropped = false;
+            else if (before is { Ready: true, IsHost: false }) readyDropped = !ownUnready;
+            int asked = 0, answered = 0;
+            foreach (C3LobbyPlayer player in snapshot.Players)
+            {
+                if (player.IsHost || !snapshot.Seats[player.Seat].Plays) continue;
+                asked++;
+                if (player.Ready) answered++;
+            }
+            readyStatus.text = joins
+                ? fully ? text.Key("ui.lobby.status.fully_ready", "You are fully ready")
+                    : ready ? text.Key("ui.lobby.status.ready", "You are ready")
+                    : readyDropped ? text.Key("ui.lobby.status.dropped", "The host changed the settings. Press Ready again")
+                    : text.Key("ui.lobby.status.not_ready", "You are not ready")
+                : text.Key("ui.lobby.status.count", "Ready: %ready% of %players%")
+                    .Replace("%ready%", answered.ToString()).Replace("%players%", asked.ToString());
+            readyStatus.style.display = joins || controls && asked > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            bool good = joins ? ready : answered == asked;
+            readyStatus.EnableInClassList("c3-lobby-ready-status-good", good && !fully);
+            readyStatus.EnableInClassList("c3-lobby-ready-status-full", fully);
+            fullReady.style.display = joins ? DisplayStyle.Flex : DisplayStyle.None;
+            fullReady.Checked = fully;
+            fullReady.EnableInClassList("c3-lobby-fully-ready", fully);
+            if (controls) return;
+            // The button says what a press does; the line over it, what is.
+            if (ready) start.SetCaptionKey("ui.lobby.cancel_ready", "Not ready yet");
+            else start.SetCaptionKey("customgame.btn.ready", "Ready");
+            start.Checked = !ready;
+        }
         public event Action? WidthFitted;
         private IDisposable? startHintBinding;
         private string startHint = string.Empty;
@@ -245,6 +346,8 @@ namespace C3UI.Screens.Lobby
                 templateChat.RemoveFromHierarchy();
                 column.Insert(at, chat);
             }
+            BuildFairTeams();
+            BuildHostAdvice();
             C3Modal? previous = window;
             window = this.Q<C3Modal>("window");
             // Its host's say over the window, such as the multiplayer screen's
@@ -333,6 +436,8 @@ namespace C3UI.Screens.Lobby
             savePicker.RoomMatchPicked += (name, tick) => RoomMatchRequested?.Invoke(name, tick);
 
             start = this.Q<C3Button>("start-game");
+            startHolder = this.Q("start-hint");
+            BuildReadiness();
             settings.PresetFailureChanged += RefreshStartAvailability;
             settings.PresetFailureChanged += () =>
             {
@@ -355,24 +460,30 @@ namespace C3UI.Screens.Lobby
                     // as Custom Game's do; a save's are its own.
                     if (room?.Save == null)
                         C3LastGameSettings.Save(process, settings.Map, settings.Rules, settings.PresetOf(C3PresetKind.Map),
-                            settings.PresetOf(C3PresetKind.Match));
+                            settings.PresetOf(C3PresetKind.Match), room: true);
                     StartRequested?.Invoke();
                 }
-                // Not ready, ready, fully ready, and round again.
-                else if (room?.Player(self) is { } me) ReadyRequested?.Invoke(!me.FullyReady, me.Ready && !me.FullyReady);
+                else if (room?.Player(self) is { } me)
+                {
+                    ownUnready = me.Ready;
+                    ReadyRequested?.Invoke(!me.Ready, false);
+                }
             };
             C3Button leave = this.Q<C3Button>(expandedLayout ? "back" : "leave");
             if (ownsRoom && closesRoom) leave.SetCaptionKey("customgame.btn.closeroom", "Close Room");
             else leave.SetCaptionKey("customgame.btn.leaveroom", "Leave Room");
             leave.clicked += () => LeaveRequested?.Invoke();
+            MoveActions();
             RefreshStartAvailability();
         }
 
         public event Action? StartRequested;
-        // Ready, and fully ready: a host's setting change keeps it.
+        // Ready, and fully ready: whatever the host changes keeps it.
         public event Action<bool, bool>? ReadyRequested;
         public event Action<int, C3Nation?>? NationRequested;
         public event Action<int, int>? TeamRequested;
+        // The host divides the room: ShowStrengths answers, if the room can.
+        public event Action? StrengthsRequested;
 
         // Seat, colour: the next free colour after a flag click.
         public event Action<int, int>? ColourRequested;
@@ -633,6 +744,9 @@ namespace C3UI.Screens.Lobby
                           // One add row at a time: a seat past the playing ones once they are all open.
                           index == firstClosed && lastOpen == fixedRows - 1)).ToList();
             seats.style.height = expandedLayout ? StyleKeyword.Null : seats.HeightFor(Math.Min(rows.Count, 10));
+            if (expandedLayout)
+                seats.GetFirstAncestorOfType<C3Metal>()!.style.height = seats.HeightFor(
+                    Mathf.Clamp(rows.Count, C3LobbyState.OpenSeatsAtStart + 1, MostSeatRows)) + 4;
             // Player and Nation share what the fixed columns leave, so the
             // columns fill the table in both layouts.
             var columns = new List<C3TableColumn<int>>
@@ -700,15 +814,8 @@ namespace C3UI.Screens.Lobby
                 start.SetCaptionKey("customgame.btn.startgame", "Start Game");
                 // A start players hold up has the chat say who.
             }
-            else
-            {
-                // The caption names the state the player is in.
-                if (me?.FullyReady == true) start.SetCaptionKey("ui.lobby.fully_ready", "Fully ready");
-                else if (me?.Ready == true) start.SetCaptionKey("customgame.btn.ready", "Ready");
-                else start.SetCaptionKey("ui.lobby.not_ready", "Not ready");
-                start.Checked = me?.Ready == true;
-                start.EnableInClassList("c3-lobby-fully-ready", me?.FullyReady == true);
-            }
+            ShowReadiness(snapshot, previous?.Player(player), me);
+            RefreshFairTeams();
             RefreshStartAvailability();
             bool downloading = me is { Download: not C3LobbyDownload.None };
             downloadProgress.text = downloading ? DownloadText(me!.Value) : string.Empty;
@@ -760,7 +867,7 @@ namespace C3UI.Screens.Lobby
                 startHintBinding?.Dispose();
                 startHintBinding = null;
             }
-            else startHintBinding ??= startTooltip.Bind(this.Q<VisualElement>("start-hint"),
+            else startHintBinding ??= startTooltip.Bind(startHolder,
                 () => C3TooltipContent.Text(startHint));
         }
 
@@ -1541,6 +1648,8 @@ namespace C3UI.Screens.Lobby
             bool takeable = room!.Save is { } save && index < save.Countries.Count && !Seat(index).HasPlayer;
             control.SetEnabled(controls || Seat(index).Player == self || takeable);
             VisualElement cell = settings.PlayerCell(control, index);
+            playerCells[index] = cell;
+            cell.tooltip = ComputerText(index);
             cell.RegisterCallback<PointerDownEvent>(evt =>
             {
                 if (evt.button != (int)MouseButton.RightMouse || room.Rules.HideNames) return;
@@ -1972,11 +2081,13 @@ namespace C3UI.Screens.Lobby
                 var ready = new C3Checkbox { name = $"ready-{index + 1}", focusable = false };
                 ready.SetValueWithoutNotify(true);
                 ready.SetEnabled(false);
-                // Fully ready: the same tick, its box lit gold.
+                // Ready: a green cell; fully ready: a gold one.
+                mark.AddToClassList("c3-lobby-ready-cell");
+                mark.EnableInClassList("c3-lobby-ready-cell-full", joiner.FullyReady);
                 ready.EnableInClassList("c3-lobby-fully-ready", joiner.FullyReady);
                 mark.Add(ready);
                 cell.tooltip = joiner.FullyReady
-                    ? text.Key("ui.lobby.fully_ready_hint", "Fully ready: kept when the host changes a setting")
+                    ? text.Key("ui.lobby.fully_ready_hint", "Fully ready: kept whatever the host changes, even the map")
                     : text.Key("ui.lobby.ready_hint", "Ready: resets when the host changes a setting");
             }
             // The enabled cell receives hover for the read-only mark.
@@ -2016,6 +2127,169 @@ namespace C3UI.Screens.Lobby
                 C3LobbyDownload.Addon => text.Key("ui.lobby.downloading.addon", "Downloading an addon… %percent%%"),
                 _ => text.Key("ui.lobby.downloading.map", "Downloading the map… %percent%%")
             }).Replace("%percent%", player.DownloadPercent.ToString(System.Globalization.CultureInfo.CurrentCulture));
+
+        private const int StrengthsWaitMilliseconds = 1200;
+        private const int FewestToDivide = 3;
+        private C3Flex fairTeamsRow = null!;
+        private Label fairTeamsText = null!;
+        private C3Button fairTeamsButton = null!;
+        private IReadOnlyDictionary<int, int> strengths = new Dictionary<int, int>();
+        // How often teams were asked for: a late timer belongs to an earlier press.
+        private int divisions;
+        private bool dividing, divided;
+
+        // For whoever controls the room: teams as equal as the players' past matches tell.
+        private void BuildFairTeams()
+        {
+            fairTeamsRow = new C3Flex { name = "fair-teams", Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Gap };
+            fairTeamsRow.style.display = DisplayStyle.None;
+            fairTeamsText = new Label { name = "fair-teams-text", enableRichText = false };
+            fairTeamsText.AddToClassList("c3-lobby-host-advice");
+            fairTeamsText.style.flexGrow = 1;
+            fairTeamsText.style.flexShrink = 1;
+            fairTeamsText.style.flexBasis = 0;
+            fairTeamsText.style.whiteSpace = WhiteSpace.Normal;
+            fairTeamsButton = new C3Button("@ui.lobby.fair_teams") { name = "fair-teams-divide", Size = C3ButtonSize.Medium };
+            fairTeamsButton.style.flexShrink = 0;
+            fairTeamsButton.clicked += () =>
+            {
+                if (dividing) return;
+                dividing = true;
+                int asked = ++divisions;
+                StrengthsRequested?.Invoke();
+                fairTeamsRow.schedule.Execute(() =>
+                {
+                    if (dividing && asked == divisions) DivideTeams();
+                }).ExecuteLater(StrengthsWaitMilliseconds);
+            };
+            fairTeamsRow.Add(fairTeamsText);
+            fairTeamsRow.Add(fairTeamsButton);
+            chat.parent.Insert(chat.parent.IndexOf(chat), fairTeamsRow);
+        }
+
+        // The answer to StrengthsRequested, by lobby player; a player with no past matches is not in it.
+        public void ShowStrengths(IReadOnlyDictionary<int, int> told)
+        {
+            strengths = told;
+            if (dividing) DivideTeams();
+            else RefreshFairTeams();
+        }
+
+        private List<int> PlayingSeats() => room == null ? new List<int>()
+            : Enumerable.Range(0, room.Seats.Count).Where(index => Seat(index).Plays).ToList();
+
+        private int Strength(C3LobbySeat seat)
+        {
+            if (seat.HasPlayer) return strengths.TryGetValue(seat.Player, out int strength) ? strength : C3FairTeams.Usual;
+            if (seat.Bot is not { } bot) return C3FairTeams.Usual;
+            // The bots from easiest to hardest; the hardest plays as a usual person does.
+            return room!.BotType(bot)?.MissionDifficulty is { } level ? 600 + 100 * Math.Clamp(level, 0, 4) : 900;
+        }
+
+        private void DivideTeams()
+        {
+            dividing = false;
+            List<int> playing = PlayingSeats();
+            if (!controls || room is not { Save: null } || playing.Count < FewestToDivide) return;
+            int[] now = playing.Select(index => Seat(index).Team).ToArray();
+            int count = C3FairTeams.Count(now);
+            int[] teams = C3FairTeams.Divide(playing.Select(index => C3FairTeams.Power(Strength(Seat(index)))).ToArray(),
+                playing.Select(index => Seat(index).HasPlayer).ToArray(), count, now, seeds);
+            // The numbers the teams have already, else from 1.
+            int[] numbers = now.Where(team => team != 0).Distinct().OrderBy(team => team).ToArray();
+            if (numbers.Length != count) numbers = Enumerable.Range(1, count).ToArray();
+            divided = true;
+            for (int place = 0; place < playing.Count; place++)
+                if (now[place] != numbers[teams[place]]) TeamRequested?.Invoke(playing[place], numbers[teams[place]]);
+            RefreshFairTeams();
+        }
+
+        // Once divided, how equal the teams are as they stand, the host's own changes included.
+        private void RefreshFairTeams()
+        {
+            List<int> playing = PlayingSeats();
+            bool shown = controls && room is { Save: null } && playing.Count >= FewestToDivide;
+            fairTeamsRow.style.display = shown ? DisplayStyle.Flex : DisplayStyle.None;
+            if (!shown) return;
+            var teams = playing.GroupBy(index => Seat(index).Team).OrderBy(team => team.Key)
+                .Select(team => (Number: team.Key, Power: team.Sum(index => C3FairTeams.Power(Strength(Seat(index)))))).ToList();
+            if (!divided || teams.Count < 2 || teams[0].Number == 0)
+                fairTeamsText.text = text.Key("ui.lobby.fair_teams.hint", "Divide everyone into equal teams by past matches.");
+            else if (!playing.Any(index => Seat(index).HasPlayer && strengths.ContainsKey(Seat(index).Player)))
+                fairTeamsText.text = text.Key("ui.lobby.fair_teams.unknown", "No past matches of these players: divided by number.");
+            else
+            {
+                double all = teams.Sum(team => team.Power);
+                fairTeamsText.text = text.Key("ui.lobby.fair_teams.strengths", "Team strengths: %teams%").Replace("%teams%",
+                    string.Join(", ", teams.Select(team => $"{team.Number}\u00A0–\u00A0{Math.Round(100 * team.Power / all)}%")));
+            }
+        }
+
+        private C3HostAdviceView? hostAdvice;
+        private C3Flex hostAdviceRow = null!;
+        private Label hostAdviceText = null!;
+        private C3Button hostAdviceButton = null!;
+        // The players' cells as last drawn, whose tooltips tell their computers.
+        private readonly Dictionary<int, VisualElement> playerCells = new();
+
+        // One line over the chat, there only once there is something to say.
+        private void BuildHostAdvice()
+        {
+            hostAdviceRow = new C3Flex { name = "host-advice", Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Gap };
+            hostAdviceRow.style.display = DisplayStyle.None;
+            hostAdviceText = new Label { name = "host-advice-text", enableRichText = false };
+            hostAdviceText.AddToClassList("c3-lobby-host-advice");
+            hostAdviceText.style.flexGrow = 1;
+            hostAdviceText.style.flexShrink = 1;
+            hostAdviceText.style.flexBasis = 0;
+            hostAdviceText.style.whiteSpace = WhiteSpace.Normal;
+            hostAdviceButton = new C3Button(MakeHostChoice) { name = "host-advice-take", Size = C3ButtonSize.Small };
+            hostAdviceButton.clicked += () =>
+            {
+                if (hostAdvice?.Best is { } best && room?.Player(best) is { } player)
+                    ConfirmHost(best, text.StreamerNames.Display(player.Name, process.Settings.Current));
+            };
+            hostAdviceRow.Add(hostAdviceText);
+            hostAdviceRow.Add(hostAdviceButton);
+            chat.parent.Insert(chat.parent.IndexOf(chat), hostAdviceRow);
+        }
+
+        // Which player's computer should host the room (C3HostAdviceView), or null for unknown.
+        public void ShowHostAdvice(C3HostAdviceView? advice)
+        {
+            hostAdvice = advice;
+            foreach (KeyValuePair<int, VisualElement> cell in playerCells) cell.Value.tooltip = ComputerText(cell.Key);
+            C3LobbyPlayer? best = advice?.Best is { } id ? room?.Player(id) : null;
+            hostAdviceRow.style.display = best == null ? DisplayStyle.None : DisplayStyle.Flex;
+            if (best is not { } player) return;
+            string name = Named(player.Id, text.StreamerNames.Display(player.Name, process.Settings.Current));
+            hostAdviceText.text = player.IsHost
+                ? text.Key("ui.lobby.advice.good", "The host is well chosen.")
+                : (advice!.Why switch
+                {
+                    "connection" => text.Key("ui.lobby.advice.connection", "Better host: %name%. The connection there is better."),
+                    "memory" => text.Key("ui.lobby.advice.memory", "Better host: %name%. That computer has more free memory."),
+                    _ => text.Key("ui.lobby.advice.computer", "Better host: %name%. That computer is faster.")
+                }).Replace("%name%", name);
+            hostAdviceButton.style.display = !player.IsHost && handsHost && controls && player.Id != self
+                ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        // What the seat's player measured: its connection and its computer; empty for unknown.
+        private string ComputerText(int index)
+        {
+            if (hostAdvice == null || room == null || index >= room.Seats.Count || !Seat(index).HasPlayer ||
+                !hostAdvice.Computers.TryGetValue(Seat(index).Player, out C3HostAdviceView.Computer computer)) return string.Empty;
+            string told = text.Key("ui.lobby.computer", "Connection to the server: %ping% ms. Computer: %grade%.")
+                .Replace("%ping%", computer.Ping.ToString(System.Globalization.CultureInfo.CurrentCulture))
+                .Replace("%grade%", computer.Grade switch
+                {
+                    >= 3 => text.Key("ui.lobby.computer.fast", "fast"),
+                    2 => text.Key("ui.lobby.computer.usual", "average"),
+                    _ => text.Key("ui.lobby.computer.slow", "slow")
+                });
+            return computer.LowMemory ? told + " " + text.Key("ui.lobby.computer.memory", "Little free memory.") : told;
+        }
 
         private void ConfirmHost(int player, string name) => ConfirmPlayerAction(player, name, PlayerAction.MakeHost);
 
