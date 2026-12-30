@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using C3Lobby;
 using C3Runtime;
 using C3UI.Controls;
@@ -13,6 +14,14 @@ using UnityEngine.UIElements;
 
 namespace C3UI.Screens.Lobby
 {
+    // The coordinator's pages for its players.
+    public enum C3OnlinePage
+    {
+        SignIn,
+        Table,
+        Matches
+    }
+
     // A line of the online community chat's transcript.
     public readonly struct C3CommunityMessage
     {
@@ -46,6 +55,8 @@ namespace C3UI.Screens.Lobby
     internal sealed class C3OnlineCommunity : VisualElement
     {
         private readonly C3SelectableList players;
+        private readonly C3ScrollView usersScroll;
+        private readonly VisualElement drawerRow;
         private readonly C3HudChat chat;
         private readonly C3Input input;
         private readonly Label lastMessage;
@@ -90,6 +101,11 @@ namespace C3UI.Screens.Lobby
             }, TrickleDown.TrickleDown);
             players = new C3SelectableList { name = "online-players", Padding = new C3Insets(C3Space.Inset, C3Space.None) };
             this.Q<C3ScrollView>("online-players-scroll").Add(players);
+            usersScroll = this.Q<C3ScrollView>("online-players-scroll");
+            drawerRow = usersScroll.parent;
+            links.style.marginLeft = links.style.marginRight = (float)C3Space.Gap;
+            links.style.marginTop = links.style.marginBottom = (float)C3Space.Inset;
+            links.style.flexShrink = 0;
             lastMessage = this.Q<Label>("last-message");
             C3TextMarkup.Links(lastMessage, C3TextColors.Link, C3TextColors.LinkHover);
             this.Q<C3ArtButton>("expand").clicked += () => Expanded = true;
@@ -99,8 +115,48 @@ namespace C3UI.Screens.Lobby
             Localize();
         }
 
+        // The chat and who is online stand in the room list's own panels; undocked
+        // they go back to the drawer. Docked, the chat is always open.
+        private bool docked;
+        // The coordinator's pages (the players' table, the matches), under the players.
+        private readonly C3Flex links = new() { name = "community-links", Direction = C3FlexDirection.Row, Justify = C3FlexJustify.SpaceBetween };
+        internal C3Flex Links => links;
+
+        public void Dock(VisualElement chatHost, VisualElement usersHost)
+        {
+            if (docked) return;
+            Expanded = false;
+            docked = true;
+            chatHost.Add(chat);
+            chat.style.width = StyleKeyword.Auto;
+            chat.style.alignSelf = Align.Stretch;
+            usersHost.Insert(0, this.Q<C3ScrollView>("online-players-scroll") ?? usersScroll);
+            usersScroll.style.width = StyleKeyword.Auto;
+            usersScroll.style.flexGrow = 1;
+            usersScroll.style.flexShrink = 1;
+            usersHost.Add(links);
+        }
+
+        public void Undock()
+        {
+            if (!docked) return;
+            docked = false;
+            Moderation.Close();
+            Collapsed?.Invoke();
+            drawerRow.Insert(0, chat);
+            drawerRow.Add(usersScroll);
+            usersScroll.style.width = 348;
+            usersScroll.style.flexGrow = 0;
+            usersScroll.style.flexShrink = 0;
+        }
+
+        // Its reader sees the chat now.
+        public bool Open => docked || expanded;
+
         public event Action<string>? Submitted;
         internal event Action? Collapsed;
+        // How many players are online.
+        internal event Action<int>? Counted;
         internal event Action<long>? BlockRequested;
 
         internal void EnableInput(bool enabled) => input.SetEnabled(enabled);
@@ -113,6 +169,9 @@ namespace C3UI.Screens.Lobby
                 accountNickname = value;
             }
         }
+
+        // The name this player is online by, without an account.
+        internal string? OwnNickname { get; set; }
 
         internal C3ChatMenu Moderation { get; } = new();
 
@@ -158,13 +217,16 @@ namespace C3UI.Screens.Lobby
         public void ShowUsers(IReadOnlyList<C3MultiplayerUser> users)
         {
             online = users.Count;
+            Counted?.Invoke(online);
             Localize();
             players.Clear();
             foreach (C3MultiplayerUser user in users)
             {
                 var row = new C3Flex { Direction = C3FlexDirection.Row, Gap = C3Space.Inset, Align = C3FlexAlign.Center, Padding = new C3Insets(C3Space.None, C3Space.Inset) };
                 row.style.height = C3Size.Row;
-                var label = new Label(text.StreamerNames.Display(user.Nickname, settings.Current)) { enableRichText = false };
+                bool own = user.Nickname == (accountNickname ?? OwnNickname);
+                string shown = text.StreamerNames.Display(user.Nickname, settings.Current) ?? user.Nickname;
+                var label = new Label(own ? text.Key("ui.multiplayer.you", "%name% (you)").Replace("%name%", shown) : shown) { enableRichText = false };
                 label.style.flexGrow = 1;
                 label.style.minWidth = 0;
                 row.Add(label);
@@ -174,7 +236,7 @@ namespace C3UI.Screens.Lobby
                     C3MultiplayerUserStatus.Lobby => "@ui.multiplayer.in_lobby",
                     _ => "@ui.multiplayer.idle"
                 });
-                status.style.width = 72;
+                status.style.unityTextAlign = TextAnchor.MiddleRight;
                 status.AddToClassList(user.Status switch
                 {
                     C3MultiplayerUserStatus.Game => "c3-multiplayer-status-game",

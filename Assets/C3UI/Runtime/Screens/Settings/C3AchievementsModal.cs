@@ -8,6 +8,7 @@ using System.Linq;
 using C3Runtime;
 using C3UI.Controls;
 using C3UI.Localization;
+using C3UI.Screens.Menu;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -63,7 +64,7 @@ namespace C3UI.Screens.Settings
         }
 
         public event Action? Closed;
-        public void Show(C3ControlsRoot host) => modal.Show(host);
+        public void Show(C3ControlsRoot host) => C3Sidebar.Show(modal, host, "achievements");
         // Off the screen: closed, or cleared away with its screen.
         public bool Shown => modal.panel != null;
         public void Close() => modal.Close();

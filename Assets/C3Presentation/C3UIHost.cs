@@ -246,6 +246,14 @@ namespace C3Presentation
             view = gameObject.AddComponent<C3MenuView>();
             controls = view.Initialize(session, document, gameRoot);
             mainMenu = new C3MainMenuScreen();
+            mainMenu.RegisterCallback<AttachToPanelEvent>(_ =>
+            {
+                process.Settings.Changed += ShowPlayerName;
+                ShowPlayerName();
+            });
+            mainMenu.RegisterCallback<DetachFromPanelEvent>(_ => process.Settings.Changed -= ShowPlayerName);
+            mainMenu.schedule.Execute(() => _ = CountOnlineAsync()).Every(OnlineCountMs);
+            mainMenu.ResumeRequested += ResumeLast;
             // Custom Game and Load Game beside the menu give way to the screens that replace it.
             mainMenu.CampaignRequested += OpenCampaigns;
             mainMenu.CustomGameRequested += OpenCustomGame;
@@ -325,6 +333,7 @@ namespace C3Presentation
             view.SetInputBlocked(true);
             mainMenu.FocusDefaultAction();
             OfferRejoin();
+            _ = FindLastAsync();
         }
 
         private void ReleaseSpectatorControls()

@@ -60,6 +60,17 @@ namespace C3Presentation
                 if (device != null) menu.OpenUrl(device.VerificationUri.AbsoluteUri);
             };
             Screen.SignInCancelled += StopSigningIn;
+            Screen.PageRequested += page =>
+            {
+                if (online?.Client is not { } client) return;
+                string? url = page switch
+                {
+                    C3OnlinePage.Table => client.TableUrl,
+                    C3OnlinePage.Matches => client.MatchesUrl,
+                    _ => client.SignInUrl
+                };
+                if (url != null) menu.OpenUrl(url);
+            };
             Screen.SignOutRequested += () =>
             {
                 StopSigningIn();
@@ -234,13 +245,23 @@ namespace C3Presentation
         {
             if (online == null) return;
             Screen.DefaultGameName = menu.DefaultGameName(online.Nickname);
+            Screen.Community.OwnNickname = online.Nickname;
             Screen.AccountNickname = online.AccountAuthenticated ? online.Nickname : null;
+            ShowPages();
+            if (online.Client?.SignInUrl is { } link && menu.TakeSignIn()) menu.OpenUrl(link);
             OpenPendingLink();
+        }
+
+        private void ShowPages()
+        {
+            C3CentralClient? client = online?.Client;
+            Screen.ShowPages(client?.TableUrl != null, client?.MatchesUrl != null, client?.SignInUrl != null);
         }
 
         private void Failed(string reason)
         {
             ClearChat();
+            Screen.ShowPages(false, false, false);
             // A kept session can be signed out of, whatever failed.
             Screen.SignedIn = online?.SignedIn ?? false;
             if (online?.Refusal == "auth_required")
@@ -250,6 +271,7 @@ namespace C3Presentation
                 Screen.ShowSignInArt(null);
                 Screen.ShowSignIn();
                 if (online.SignIn?.Thumbnail is { } thumbnail) _ = ShowThumbnailAsync(thumbnail);
+                if (menu.TakeSignIn()) _ = SignInAsync();
                 return;
             }
 
@@ -304,7 +326,7 @@ namespace C3Presentation
                 C3CoordinatorAuth.DeviceAuthorization authorization = online.SignIn?.Device
                     ?? throw new C3CoordinatorAuthResponseException("The coordinator does not advertise device authorization.");
                 C3CoordinatorAuth.DeviceCode started = await C3CoordinatorAuth.RequestDeviceAsync(server,
-                    process.Config.Server.CoordinatorToken, authorization, token);
+                    process.Config.Server.CoordinatorToken, authorization, token, online.GuestKey, online.PickedNickname);
                 token.ThrowIfCancellationRequested();
                 device = started;
                 menu.OpenUrl(started.VerificationUri.AbsoluteUri);
@@ -457,8 +479,25 @@ namespace C3Presentation
             Screen.ShowUsers(users);
         }
 
-        private void ShowChat(C3CentralEvent chat) =>
+        private void ShowChat(C3CentralEvent chat)
+        {
             Screen.AddChat(ChatLine(chat), chat.nickname != online?.Nickname);
+            // The server says so itself once the player signed in: the game need not connect again.
+            if (chat.kind == "announcement" && online?.Client is { SignInUrl: not null } client) _ = RefreshPagesAsync(client);
+        }
+
+        private async Task RefreshPagesAsync(C3CentralClient client)
+        {
+            try
+            {
+                await client.RefreshPagesAsync();
+                if (online?.Client == client) ShowPages();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning($"C3 online: the coordinator's pages are not known: {exception.Message}");
+            }
+        }
 
         private void ShowChatError(string code, string _)
         {

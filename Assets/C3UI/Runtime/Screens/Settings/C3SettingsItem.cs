@@ -24,6 +24,7 @@ namespace C3UI.Screens.Settings
         private readonly C3IconButton resetButton;
         private readonly VisualElement editor;
         private readonly Func<bool> showReset;
+        private readonly Action reset;
         private readonly C3UiText uiText;
 
         public C3SettingsItem(C3UiText uiText, string id, string label, string description, VisualElement editor, Action reset, Func<bool> showReset)
@@ -54,6 +55,7 @@ namespace C3UI.Screens.Settings
             };
             this.editor = editor;
             this.showReset = showReset;
+            this.reset = reset;
             editor.name = id;
             this.Q("slot").Add(editor);
             UpdateReset();
@@ -96,6 +98,33 @@ namespace C3UI.Screens.Settings
             Label notice = AddNote(source);
             notice.AddToClassList("c3-settings-item-notice");
             return notice;
+        }
+
+        // The settings window's row: a line across the page, its editor in one
+        // column with the others'.
+        public C3SettingsItem InColumns()
+        {
+            Padding = new C3Insets(C3Space.Tight, C3Space.Gap);
+            style.minHeight = 50;
+            style.borderBottomWidth = 1;
+            style.borderBottomColor = C3MenuParts.Line;
+            this.Q("title-line").style.height = 25;
+            label.style.fontSize = 18;
+            description.style.fontSize = 15;
+            VisualElement slot = this.Q("slot");
+            slot.style.width = 380;
+            slot.style.height = StyleKeyword.Auto;
+            slot.style.minHeight = 34;
+            slot.style.justifyContent = UnityEngine.UIElements.Justify.FlexStart;
+            if (editor is C3Select or C3Input) editor.style.width = 380;
+            if (editor is C3Checkbox) editor.style.width = 380;
+            return this;
+        }
+
+        // As the reset button does, where there is something to reset.
+        public void Restore()
+        {
+            if (showReset() && editor.enabledSelf) reset();
         }
 
         public void UpdateReset()

@@ -2,6 +2,7 @@
 // Copyright (C) C3 contributors
 
 using System;
+using System.IO;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -44,6 +45,7 @@ namespace C3Presentation
         private readonly C3Backoff backoff = new(ReconnectDelay, MaximumReconnectDelay);
         private readonly string key = string.Empty;
         private readonly string coordinatorToken = string.Empty;
+        private readonly C3Process process;
         private readonly C3Profile profile;
         private readonly C3UiText text;
         // What the coordinator lists this player as doing, again after a reconnect.
@@ -58,6 +60,7 @@ namespace C3Presentation
         internal C3OnlinePresence(C3Process process, C3UiText text, C3ServerConfig config)
         {
             this.text = text;
+            this.process = process;
             profile = process.Profile;
             // The online name and key let two players share one machine's
             // settings (local tests).
@@ -84,6 +87,52 @@ namespace C3Presentation
         // player plays under the account's.
         public string Nickname { get; private set; }
 
+
+        // Signing in tells who played here as a guest, so that the account goes
+        // on as the same player. A name nobody picked is not told.
+        internal string GuestKey => key;
+        internal string PickedNickname => ValidNickname.IsMatch(Nickname) &&
+            (process.Config.Server.OnlineName.Length != 0 || Nickname != Environment.UserName.Trim() || File.Exists(C3UIHost.NamePickedFileOf(process)))
+                ? Nickname
+                : string.Empty;
+
+        // The account's name as this game last knew it. A player who changed the
+        // name in the settings since then wants the account to have it.
+        private string AccountNameFile => Path.Combine(process.UserData.Root, "account-name");
+
+        private async Task TellNameAsync(Uri server, string session)
+        {
+            string name = process.Settings.Current.EffectivePlayerName;
+            if (process.Config.Server.OnlineName.Length != 0 || !ValidNickname.IsMatch(name)) return;
+            try
+            {
+                if (!File.Exists(AccountNameFile) || File.ReadAllText(AccountNameFile) == name) return;
+                await C3CoordinatorApi.CallAsync(server, coordinatorToken, "nickname", HttpMethod.Post,
+                    new Newtonsoft.Json.Linq.JObject { ["nickname"] = name }, session, lifetime.Token);
+            }
+            // Taken by another player: the account keeps its name, and KeepName puts it back.
+            catch (Exception exception) when (exception is C3CoordinatorRequestException or IOException or UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"C3 online: the account keeps its name: {exception.Message}");
+            }
+        }
+
+        private void KeepName(string name)
+        {
+            if (name.Length == 0 || process.Config.Server.OnlineName.Length != 0) return;
+            try
+            {
+                File.WriteAllText(AccountNameFile, name);
+                C3SettingsValues values = process.Settings.Current;
+                if (values.EffectivePlayerName == name) return;
+                values.PlayerName = name;
+                process.Settings.Save(values);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"C3 online: the account's name is not kept: {exception.Message}");
+            }
+        }
 
         // Null until connected, and while it connects again; then until closed.
         public C3CentralClient? Client { get; private set; }
@@ -237,6 +286,7 @@ namespace C3Presentation
                         Blocks.Connect(client);
                     }
                     Client = client;
+                    KeepName(client.AccountName);
                     accountHello = SignIn?.Required == true;
                     client.Closed += reason => OnClosed(client, reason);
                     client.ErrorReceived += (code, message) =>
@@ -334,8 +384,10 @@ namespace C3Presentation
             }
             if (metadata.Providers == 0)
                 throw new InvalidOperationException(text.Key("ui.multiplayer.sign_in_unavailable", "This server offers no sign-in provider."));
-            return (profile.AccountSession(server)
+            string session = (profile.AccountSession(server)
                 ?? throw new C3SignInRequiredException(text.Key("ui.multiplayer.sign_in_required", "This server requires signing in."))).Session;
+            await TellNameAsync(server, session);
+            return session;
         }
 
         private void Fail(string reason, string? refusal = null)

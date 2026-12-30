@@ -89,7 +89,7 @@ namespace C3UI.Screens.CustomGame
             template.CloneTree(this);
             notice = new C3ScreenNotice(this);
             C3Modal window = this.Q<C3Modal>("window");
-            window.SetTitleKey("menu.customgame", "Custom Game");
+            window.SetTitleKey("ui.custom_game.window", "Custom Game");
             // The remake mark in the screen's top-left corner and the build line
             // in its bottom-right, overlays at the 1920x1080 design's scale that
             // leave the window's size alone.
@@ -263,7 +263,9 @@ namespace C3UI.Screens.CustomGame
         private void ShowSlotRows()
         {
             if (saved != null) return;
-            int shown = C3CustomGamePlayerSlot.ShownRows(slots.ConvertAll(slot => slot.InUse));
+            // Every seat of a usual match shows, as in a room.
+            int shown = Math.Max(C3CustomGamePlayerSlot.ShownRows(slots.ConvertAll(slot => slot.InUse)),
+                Math.Min(C3LobbyState.OpenSeatsAtStart, slots.Count));
             if (!slots[0].IsSpectator) shown = Math.Min(shown, C3LobbyState.MaximumPlaying);
             for (int index = 0; index < slots.Count; index++) players.SetRowVisible(index, index < shown);
         }
@@ -393,7 +395,46 @@ namespace C3UI.Screens.CustomGame
             await pending;
         }
 
+        // Where Start and From save stand in place of the bottom row, whose
+        // height the columns take, as in a room.
+        public void MoveActions(VisualElement host)
+        {
+            C3Button save = this.Q<C3Button>("load-save");
+            host.Clear();
+            var begin = new C3Flex { name = "start-entry", Gap = C3Space.Tight, Align = C3FlexAlign.Center };
+            begin.Add(this.Q("start-hint"));
+            begin.Add(startCount);
+            C3MenuParts.Wide(startButton);
+            C3MenuParts.Bottom(this.Q("actions"), startStatus, begin);
+            host.Add(C3MenuParts.Wide(save));
+            if (process.Settings.Current.NewUI)
+            {
+                this.Q("columns").style.height = 675 + C3MenuParts.BottomRoom;
+                this.Q("rules").style.height = 375 + C3MenuParts.BottomRoom;
+            }
+            RefreshStart();
+        }
+
+        private readonly Label startStatus = C3MenuParts.Note("start-status", 19);
+        private readonly Label startCount = C3MenuParts.Note("start-count");
+
+        private void ShowStart()
+        {
+            bool can = startButton.enabledSelf;
+            C3MenuParts.Say(startStatus, can ? text.Key("ui.custom_game.can_start", "You can start") : startHint,
+                can ? C3MenuParts.Good : C3MenuParts.Busy);
+            int bots = slots.Count(slot => slot.HasBot && slot.Plays);
+            C3MenuParts.Say(startCount, saved == null && bots > 0
+                ? text.Key("ui.custom_game.bots", "against bots: %count%").Replace("%count%", bots.ToString()) : null);
+        }
+
         private void RefreshStart()
+        {
+            CheckStart();
+            ShowStart();
+        }
+
+        private void CheckStart()
         {
             if (settings.PresetFailure is { } failure)
             {
@@ -533,7 +574,7 @@ namespace C3UI.Screens.CustomGame
             int[] teams = setup.Countries.Select(country => country.Team).ToArray();
             bool Ally(int index) => C3LoadingScreen.Allied(teams, local < 0 ? null : local, index);
             loading.ShowMatch(process, setup, _ => text.StreamerNames.Display(process.Settings.Current.EffectivePlayerName, process.Settings.Current),
-                index => Ally(index) || slots[seats[index]].NationChosen, settings.LoadingPreview(setup, seats, Ally), settings.Presets);
+                index => Ally(index) || slots[seats[index]].NationChosen, settings.LoadingPreview(setup, seats, Ally), settings.Presets, Ally);
         }
 
         public void ShowLaunching()

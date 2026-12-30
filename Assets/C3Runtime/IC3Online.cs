@@ -2,6 +2,8 @@
 // Copyright (C) C3 contributors
 
 using C3Presentation;
+using System.Threading;
+using System.Threading.Tasks;
 using C3UI.Localization;
 using C3World;
 
@@ -16,6 +18,9 @@ namespace C3Runtime
 
         // Takes an online host's room over once its host left (C3HeadlessHost).
         C3TakeOverRoom TakeOverRoom(C3Process process);
+
+        // How many players are with the coordinator now; null without one.
+        Task<int?> PlayersNowAsync(C3Process process, CancellationToken cancellationToken);
 
         // With the process entry: what runs on its own, as a hosted room's server.
         void Start(C3Process process);

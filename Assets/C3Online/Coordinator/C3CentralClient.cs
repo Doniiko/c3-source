@@ -60,6 +60,32 @@ namespace C3Lobby
         public bool ChatStaff { get; private set; }
         internal long? SnapshotBlockRevision { get; private set; }
 
+        // The coordinator's pages for this player, null where it has none.
+        internal string? TableUrl { get; private set; }
+        internal string? MatchesUrl { get; private set; }
+        // Where a guest signs in; null for who did.
+        internal string? SignInUrl { get; private set; }
+        // The name the account keeps, empty for a guest.
+        internal string AccountName { get; private set; } = string.Empty;
+
+        private void ReadPages(JObject session)
+        {
+            TableUrl = Page(session, "table", Server);
+            MatchesUrl = Page(session, "matches", Server);
+            SignInUrl = Page(session, "signIn", Server);
+            AccountName = session.Value<string>("accountName") ?? string.Empty;
+        }
+
+        internal async Task RefreshPagesAsync() =>
+            ReadPages(await C3CoordinatorApi.CallAsync(Server, CoordinatorToken, "session", HttpMethod.Get, null, Token, lifetime.Token));
+
+        // Only pages of the coordinator itself.
+        private static string? Page(JObject session, string name, Uri server) =>
+            (session["links"] as JObject)?.Value<string>(name) is { } link && Uri.TryCreate(link, UriKind.Absolute, out Uri page) &&
+            page.Scheme is "http" or "https" && page.IdnHost == server.IdnHost && page.Port == server.Port && page.UserInfo.Length == 0
+                ? page.AbsoluteUri
+                : null;
+
         internal C3ChatRole ChatRole => ChatStaff ? Role : C3ChatRole.None;
         internal string? AccountId => kind == "registered" ? id : null;
         public bool IsRoomServer => kind == "server";
@@ -172,6 +198,7 @@ namespace C3Lobby
                     C3CoordinatorApi.Text(session, "kind"),
                     cancellationToken
                 );
+                client.ReadPages(session);
                 if (client.AccountId != null)
                     client.Role = C3ChatModeration.Role(session);
                 if (snapshot != null)

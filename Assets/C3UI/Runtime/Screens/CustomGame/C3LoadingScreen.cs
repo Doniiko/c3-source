@@ -20,8 +20,9 @@ namespace C3UI.Screens.CustomGame
 {
     public readonly struct C3LoadingPlayer
     {
-        public C3LoadingPlayer(string name, string nation, int team, int color, string? bot = null)
+        public C3LoadingPlayer(string name, string nation, int team, int color, string? bot = null, bool ally = false)
         {
+            Ally = ally;
             Name = name;
             Bot = bot;
             Nation = nation;
@@ -30,6 +31,8 @@ namespace C3UI.Screens.CustomGame
         }
 
         public string Name { get; }
+        // The player at this computer, or one of its team.
+        public bool Ally { get; }
         // The bot that plays the country (C3UiText.BotLabel), or none.
         public string? Bot { get; }
         // As shown: the player may not know it.
@@ -82,13 +85,16 @@ namespace C3UI.Screens.CustomGame
         private readonly VisualElement shade;
         private readonly VisualElement layout;
         private readonly VisualElement match;
-        private readonly C3Flex players;
-        private readonly VisualElement roster;
-        // The Bot column, by which the roster widens when a bot plays.
-        private const float BotWidth = 175;
+        private readonly C3Metal allies = new() { name = "allies" };
+        private readonly C3Metal opponents = new() { name = "opponents" };
+        private readonly Label starts = C3MenuParts.Note("starts-itself", 18);
+        private const int MostInColumn = 8;
+        // How much larger the match shows, and for how many players it still fits so.
+        private const float Enlarged = 1.25f;
+        private const int MostEnlarged = 16;
         private readonly VisualElement minimapFrame;
         private readonly VisualElement minimap;
-        private readonly C3Flex settings;
+        private readonly Label settings = C3MenuParts.Note("match-settings", 22);
         private readonly Label status;
         private readonly Label percent;
         private readonly VisualElement meter;
@@ -124,21 +130,50 @@ namespace C3UI.Screens.CustomGame
             shade = this.Q("shade");
             layout = this.Q("layout");
             match = this.Q("match");
-            players = this.Q<C3Flex>("players");
-            roster = this.Q("roster");
             minimapFrame = this.Q("minimap-frame");
             minimap = this.Q("minimap");
-            settings = this.Q<C3Flex>("settings-rows");
+            this.Q("roster").RemoveFromHierarchy();
+            this.Q("settings").RemoveFromHierarchy();
+            foreach (C3Metal side in new[] { allies, opponents })
+            {
+                side.style.height = 308;
+                side.style.flexShrink = 0;
+            }
+            match.Insert(0, allies);
+            match.Add(opponents);
+            settings.style.position = Position.Absolute;
+            settings.style.left = settings.style.right = 480;
+            settings.style.bottom = 1080 - 384;
+            settings.style.color = C3MenuParts.Bright;
+            // Readable over any picture.
+            settings.style.backgroundColor = new Color(0, 0, 0, .5f);
+            settings.style.paddingTop = settings.style.paddingBottom = 6;
+            layout.Add(settings);
+            C3UiText.ApplyKey(starts, "ui.loading.starts_itself", "The match starts by itself once every player has loaded.", text);
+            starts.style.position = Position.Absolute;
+            starts.style.left = starts.style.right = 0;
+            starts.style.top = 1016;
+            starts.style.display = DisplayStyle.None;
+            layout.Add(starts);
+            // The match grows upwards from over the hint.
+            match.style.transformOrigin = new TransformOrigin(Length.Percent(50), Length.Percent(100));
+            VisualElement tip = this.Q("hint");
+            tip.style.left = 460;
+            tip.style.width = 1000;
+            tip.style.top = 812;
+            this.Q("bar").style.height = 16;
             status = this.Q<Label>("stage");
             percent = this.Q<Label>("percent");
             meter = this.Q("meter");
+            status.style.fontSize = percent.style.fontSize = 24;
             statusText = text.Key("mods.pleasewait", "Please wait");
             string[] hints = hint != null ? new[] { Hint(text, hint) }.OfType<string>().ToArray() : Hints(text);
             if (hints.Length > 0)
             {
                 var label = new Label();
                 C3UiText.Literal(label, hints[UnityEngine.Random.Range(0, hints.Length)]);
-                this.Q("hint").Add(label);
+                label.style.fontSize = 22;
+                tip.Add(label);
             }
             ShowProgress();
             style.opacity = 0;
@@ -195,48 +230,79 @@ namespace C3UI.Screens.CustomGame
             IEnumerable<(string Setting, string Value)> rows, VisualElement? map)
         {
             presetCancellation?.Cancel();
-            players.Clear();
-            bool compact = shown.Count > 8;
-            players.EnableInClassList("c3-loading-roster-compact", compact);
-            players.Gap = compact ? C3Space.Hairline : C3Space.Tight;
-            bool bots = shown.Any(player => player.Bot != null);
-            roster.style.width = bots ? 420 + BotWidth : 420;
-            var head = Row();
-            // The heads stand over their columns, past the flags.
-            var flagColumn = new VisualElement { pickingMode = PickingMode.Ignore };
-            flagColumn.AddToClassList("c3-loading-flag");
-            head.Add(flagColumn);
-            head.Add(Cell(new C3LocalizedLabel("customgame.text.player", "Player"), 160, "c3-loading-head"));
-            if (bots) head.Add(Cell(new C3LocalizedLabel("ui.cheats.bot", "Bot"), BotWidth, "c3-loading-head"));
-            head.Add(Cell(new C3LocalizedLabel("customgame.text.nation", "Nation"), 110, "c3-loading-head"));
-            head.Add(Cell(new C3LocalizedLabel("customgame.text.team", "Team"), 50, "c3-loading-head", "c3-loading-centered"));
-            head.style.height = C3Size.Line;
-            players.Add(head);
-            foreach (C3LoadingPlayer player in shown)
+            // The player's team on one side of the map and everyone else on
+            // the other; watching, or alone among its own, just the players.
+            List<C3LoadingPlayer> ordered = shown.OrderBy(player => player.Team == 0 ? int.MaxValue : player.Team).ToList();
+            List<C3LoadingPlayer> own = ordered.Where(player => player.Ally).ToList(), others = ordered.Where(player => !player.Ally).ToList();
+            bool sides = own.Count > 0 && others.Count > 0;
+            if (!sides)
             {
-                var row = Row();
-                var flag = new C3Image
+                own = ordered.Take((ordered.Count + 1) / 2).ToList();
+                others = ordered.Skip(own.Count).ToList();
+            }
+            allies.Clear();
+            opponents.Clear();
+            Side(allies, sides ? own.Count > 1 ? "@ui.loading.own_team" : "@ui.loading.you" : "@ui.loading.players", own);
+            Side(opponents, sides ? "@ui.loading.opponents" : "@ui.loading.players", others);
+            // A side in two columns leaves no room to enlarge.
+            float size = shown.Count <= MostEnlarged && own.Count <= MostInColumn && others.Count <= MostInColumn ? Enlarged : 1;
+            match.style.scale = new Scale(new Vector2(size, size));
+            opponents.style.display = others.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            starts.style.display = shown.Count(player => player.Bot == null) > 1 ? DisplayStyle.Flex : DisplayStyle.None;
+
+            void Side(VisualElement panel, string title, List<C3LoadingPlayer> side)
+            {
+                panel.Add(new C3SkinHeader { Title = title });
+                panel.Add(new C3Rule());
+                var skin = new C3Skin { style = { flexGrow = 1 } };
+                var columns = new C3Flex { Direction = C3FlexDirection.Row, Gap = C3Space.Block, Padding = new C3Insets(C3Space.Tight, C3Space.Inset) };
+                skin.Add(columns);
+                panel.Add(skin);
+                // A long side stands in two columns.
+                bool compact = side.Count > MostInColumn;
+                int perColumn = compact ? (side.Count + 1) / 2 : side.Count;
+                // Nations nobody knows yet are no news.
+                string random = text.Translate("Random");
+                bool nations = side.Any(player => player.Nation != random && player.Nation != "?");
+                bool teams = shown.Select(player => player.Team).Where(team => team != 0).Distinct().Count() > 2;
+                panel.style.width = compact ? 640 : 420;
+                for (int start = 0; start < side.Count; start += Math.Max(1, perColumn))
                 {
-                    Source = "hud-material://customgame.flag.2",
-                    Tint = C3PlayerColors.FlagOf(process, player.Color),
-                    pickingMode = PickingMode.Ignore
-                };
-                flag.AddToClassList("c3-loading-flag");
-                row.Add(flag);
-                // Names are shown as given.
-                Label name = Cell(new Label(), 160, "c3-loading-cell");
-                C3UiText.Literal(name, player.Name);
-                row.Add(name);
-                if (bots)
-                {
-                    Label bot = Cell(new Label(), BotWidth, "c3-loading-cell");
-                    C3UiText.Literal(bot, player.Bot ?? string.Empty);
-                    row.Add(bot);
+                    var column = new C3Flex { Gap = compact ? C3Space.Hairline : C3Space.Tight, Grow = 1, Shrink = 1 };
+                    column.style.flexBasis = 0;
+                    column.style.minWidth = 0;
+                    foreach (C3LoadingPlayer player in side.Skip(start).Take(perColumn))
+                    {
+                        var row = Row();
+                        var flag = new C3Image
+                        {
+                            Source = "hud-material://customgame.flag.2",
+                            Tint = C3PlayerColors.FlagOf(process, player.Color),
+                            pickingMode = PickingMode.Ignore
+                        };
+                        flag.AddToClassList("c3-loading-flag");
+                        row.Add(flag);
+                        Label Told(string told, Color color, bool grows)
+                        {
+                            // Names are shown as given.
+                            Label label = Cell(new Label { enableRichText = false }, 0, "c3-loading-cell");
+                            C3UiText.Literal(label, told);
+                            label.style.color = color;
+                            label.style.flexShrink = grows ? 1 : 0;
+                            label.style.flexGrow = grows ? 1 : 0;
+                            label.style.minWidth = 0;
+                            row.Add(label);
+                            return label;
+                        }
+                        Told(player.Name, C3MenuParts.Bright, true);
+                        if (player.Bot is { Length: > 0 } bot) Told(bot, C3MenuParts.Quiet, false);
+                        if (nations) Told(player.Nation, C3MenuParts.Quiet, false);
+                        if (teams && player.Team != 0)
+                            Told(player.Team.ToString(CultureInfo.CurrentCulture), C3MenuParts.Busy, false).tooltip = text.Key("customgame.text.team", "Team");
+                        column.Add(row);
+                    }
+                    columns.Add(column);
                 }
-                row.Add(Cell(new Label(player.Nation), 110, "c3-loading-cell"));
-                row.Add(Cell(new Label(player.Team == 0 ? "–" : player.Team.ToString(CultureInfo.CurrentCulture)), 50,
-                    "c3-loading-cell", "c3-loading-centered"));
-                players.Add(row);
             }
 
             ShowSettings(rows);
@@ -249,17 +315,12 @@ namespace C3UI.Screens.CustomGame
 
         private void ShowSettings(IEnumerable<(string Setting, string Value)> rows)
         {
-            settings.Clear();
-            foreach ((string setting, string value) in rows)
-            {
-                var row = Row();
-                Label label = Cell(new Label(setting), 0, "c3-loading-cell");
-                label.style.flexGrow = 1;
-                row.Add(label);
-                row.Add(Cell(new Label(value), 0, "c3-loading-cell", "c3-loading-value"));
-                settings.Add(row);
-            }
-
+            // Two lines over the players: the land, then the match.
+            static string Small(string value) => value.Length == 0 ? value : char.ToLower(value[0]) + value[1..];
+            List<string> told = rows.Select(row => row.Setting + ": " + Small(row.Value)).ToList();
+            string Line(IEnumerable<string> parts) => string.Join(", ", parts.Select((part, index) => index == 0 ? part : Small(part)));
+            int land = Math.Min(4, told.Count);
+            settings.text = Line(told.Take(land)) + (told.Count > land ? "\n" + Line(told.Skip(land)) : string.Empty);
         }
 
         // A generated match's countries; player: the name of who plays the
@@ -267,7 +328,7 @@ namespace C3UI.Screens.CustomGame
         // knows a country's nation, by its index; another shows as Random,
         // as the lobby did.
         public void ShowMatch(C3Process process, C3MatchSetup setup, Func<int, string> player, Func<int, bool> known,
-            VisualElement? map, C3MatchPresets? presets = null)
+            VisualElement? map, C3MatchPresets? presets = null, Func<int, bool>? ally = null)
         {
             var shown = new List<C3LoadingPlayer>();
             for (int index = 0; index < setup.Countries.Count; index++)
@@ -275,7 +336,7 @@ namespace C3UI.Screens.CustomGame
                 C3MatchCountry country = setup.Countries[index];
                 shown.Add(new C3LoadingPlayer(country.Bot is { } bot ? text.BotPlayerName(country.NameKey, bot) : player(country.Slot),
                     known(index) ? text.Country(country.CountrySid) : text.Translate("Random"), country.Team,
-                    country.Color, country.Bot is { } type ? text.BotLabel(type) : null));
+                    country.Color, country.Bot is { } type ? text.BotLabel(type) : null, ally?.Invoke(index) == true));
             }
             ShowMatch(process, shown, presets != null
                 ? C3MatchSettingsPanel.LoadingSettings(text, presets, setup) : Array.Empty<(string, string)>(), map);

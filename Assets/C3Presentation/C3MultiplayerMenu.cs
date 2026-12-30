@@ -31,10 +31,22 @@ namespace C3Presentation
         private readonly C3Process process;
         private readonly C3UiText text;
 
-        // mode: the one the screen opens in, where a network lists rooms in it.
-        public C3MultiplayerMenu(C3Process process, C3UiText text, C3MultiplayerMode mode,
-            IReadOnlyList<IC3RoomConnector> networks, Action<string>? openBrowser = null)
+        private bool signIn;
+
+        // Whether the player came to sign in; true once.
+        internal bool TakeSignIn()
         {
+            bool wanted = signIn;
+            signIn = false;
+            return wanted;
+        }
+
+        // mode: the one the screen opens in, where a network lists rooms in it.
+        // signIn: the player asked for it before the screen opened.
+        public C3MultiplayerMenu(C3Process process, C3UiText text, C3MultiplayerMode mode,
+            IReadOnlyList<IC3RoomConnector> networks, Action<string>? openBrowser = null, bool signIn = false)
+        {
+            this.signIn = signIn;
             if (networks.All(network => network.Mode != mode)) mode = networks[0].Mode;
             this.process = process;
             this.text = text;

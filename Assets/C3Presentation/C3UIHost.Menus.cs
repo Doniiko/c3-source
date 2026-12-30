@@ -57,6 +57,55 @@ namespace C3Presentation
             return LaunchAsync(start, mainMenu!, lifetime!.Token);
         }
 
+        // How often the open menu asks the coordinator who is with it.
+        private const long OnlineCountMs = 20000;
+        private bool countingOnline;
+
+        // The menu tells the name the others see, as the settings have it now.
+        private void ShowPlayerName() => mainMenu?.ShowPlayer(
+            session.Text.StreamerNames.Display(process.Settings.Current.EffectivePlayerName, process.Settings.Current));
+
+        private async Task CountOnlineAsync()
+        {
+            if (countingOnline || mainMenu == null || lifetime == null || process.Online is not { } online) return;
+            countingOnline = true;
+            try
+            {
+                int? players = await online.PlayersNowAsync(process, lifetime.Token);
+                mainMenu?.ShowOnline(players);
+            }
+            // The menu only leaves the line out: online play tells its own trouble.
+            catch (Exception exception) when (exception is not OutOfMemoryException) { mainMenu?.ShowOnline(null); }
+            finally { countingOnline = false; }
+        }
+
+        // The last match alone that can go on, for the menu's Continue.
+        private async Task FindLastAsync()
+        {
+            C3MainMenuScreen? menu = mainMenu;
+            if (menu == null) return;
+            menu.ShowResume(null);
+            try
+            {
+                var last = await C3LoadGameScreen.FindLastAsync(process, session.Text);
+                if (menu == mainMenu) menu.ShowResume(last?.Path, last?.What, last?.When);
+            }
+            catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"C3 cannot look for the last match: {exception.Message}");
+            }
+        }
+
+        // Continue goes through the saves' screen: a failure is told there, over the list.
+        private void ResumeLast(string path)
+        {
+            if (session.Flow.Transitioning) return;
+            OpenLoadGame();
+            if (loadGame == null) return;
+            loadGame.OpenOn = path;
+            ContinueMatch(path, null, false);
+        }
+
         internal void OpenLoadGame() => OpenLoadGameScreen(C3LoadGameMode.Load);
 
         internal void OpenCampaigns() => OpenLoadGameScreen(C3LoadGameMode.Missions);

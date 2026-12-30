@@ -120,13 +120,44 @@ namespace C3UI.Screens.Lobby
         {
             if (actionsHost == null || layout.Count == 0) return;
             actionsHost.Clear();
-            start.Size = C3ButtonSize.Large;
-            VisualElement save = this.Q("load-save");
-            actionsHost.Add(readyStatus);
-            actionsHost.Add(startHolder);
-            actionsHost.Add(fullReady);
-            actionsHost.Add(save);
-            this.Q("actions").style.display = DisplayStyle.None;
+            C3Button save = this.Q<C3Button>("load-save");
+            var begin = new C3Flex { name = "start-entry", Gap = C3Space.Tight, Align = C3FlexAlign.Center };
+            begin.Add(startHolder);
+            // Who is ready and the hurrying beside each other, under the button.
+            var waited = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Gap };
+            waited.Add(readyCount);
+            waited.Add(C3MenuParts.Link(hurry, size: 16));
+            waited.style.height = 18;
+            begin.Add(waited);
+            begin.Add(readyNote);
+            C3MenuParts.Wide(start);
+            C3Button leave = this.Q<C3Button>(expandedLayout ? "back" : "leave");
+            C3MenuParts.Bottom(this.Q("actions"), readyStatus, C3MenuParts.Wide(leave), begin,
+                C3MenuParts.Entry(C3MenuParts.Wide(fullReady), fullNote));
+            // The room's own tools, one under another; the chat gets their rows' height.
+            C3Flex Stack(C3Flex row, Label told, VisualElement act, bool actFirst)
+            {
+                row.Direction = C3FlexDirection.Column;
+                row.Gap = C3Space.Tight;
+                told.style.flexGrow = 0;
+                told.style.flexShrink = 0;
+                told.style.flexBasis = StyleKeyword.Auto;
+                told.style.width = 294;
+                told.style.fontSize = 15;
+                told.style.unityTextAlign = TextAnchor.MiddleCenter;
+                if (actFirst) told.BringToFront();
+                else act.BringToFront();
+                return row;
+            }
+            C3MenuParts.Wide(fairTeamsButton);
+            actionsHost.Add(Stack(fairTeamsRow, fairTeamsText, fairTeamsButton, actFirst: true));
+            actionsHost.Add(C3MenuParts.Wide(save));
+            actionsHost.Add(C3MenuParts.Entry(C3MenuParts.Wide(invite), inviteNote));
+            ShowInvitation();
+            C3MenuParts.Wide(hostAdviceButton);
+            actionsHost.Add(Stack(hostAdviceRow, hostAdviceText, hostAdviceButton, actFirst: false));
+            actionsHost.Add(connection);
+            if (room != null) ShowReadinessNotes(room);
             if (!expandedLayout) return;
             // The expanded layout's columns have a set height (C3CustomGameV2.uxml):
             // they and the rules under the map take what the row leaves.
@@ -134,7 +165,65 @@ namespace C3UI.Screens.Lobby
             this.Q("rules").style.height = 375 + ActionsRoom;
         }
 
-        private const float ActionsRoom = 60;
+        // Beside the room only: what the buttons lead to and what they need.
+        private readonly Label readyCount = C3MenuParts.Note("ready-count", 16);
+        private readonly Label readyNote = C3MenuParts.Note("ready-note");
+        private readonly Label fullNote = C3MenuParts.Note("fully-ready-note");
+        private readonly Label inviteNote = C3MenuParts.Note("invite-note");
+        private readonly Label connection = C3MenuParts.Note("connection");
+        private readonly C3Button hurry = new() { name = "hurry" };
+        private readonly C3Button invite = new() { name = "invite", Size = C3ButtonSize.Medium };
+        private bool invites;
+        private string? invitation;
+
+        // The words a friend finds this room by, which Invite copies; null for a room no list shows.
+        public string? Invitation
+        {
+            set
+            {
+                invitation = value;
+                ShowInvitation();
+            }
+        }
+
+        private void ShowInvitation()
+        {
+            invite.parent.style.display = invitation == null ? DisplayStyle.None : DisplayStyle.Flex;
+            invite.SetCaptionKey("ui.lobby.invite", "Invite a friend");
+            C3MenuParts.Say(inviteNote, null);
+            if (invites) return;
+            invites = true;
+            invite.clicked += () =>
+            {
+                GUIUtility.systemCopyBuffer = invitation;
+                C3MenuParts.Say(inviteNote, text.Key("ui.lobby.invite.copied", "The invitation is copied. Paste it to your friend."), C3MenuParts.Good);
+            };
+            hurry.clicked += () =>
+            {
+                if (room == null) return;
+                foreach (C3LobbyPlayer player in room.Players)
+                    if (!player.IsHost && !player.Ready && room.Seats[player.Seat].Plays) NudgeRequested?.Invoke(player.Id);
+            };
+        }
+
+        private void ShowReadinessNotes(C3LobbySnapshot snapshot)
+        {
+            var asked = snapshot.Players.Where(player => !player.IsHost && snapshot.Seats[player.Seat].Plays).ToList();
+            int ready = asked.Count(player => player.Ready);
+            bool waits = controls && asked.Count > ready;
+            C3MenuParts.Say(readyCount, controls && asked.Count > 0 ? text.Key("ui.lobby.status.count", "Ready: %ready% of %players%")
+                .Replace("%ready%", ready.ToString()).Replace("%players%", asked.Count.ToString()) : null);
+            readyCount.parent.style.display = controls && asked.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            hurry.SetCaptionKey("ui.lobby.hurry", "Hurry them");
+            hurry.style.display = waits ? DisplayStyle.Flex : DisplayStyle.None;
+            bool joins = !controls && snapshot.Player(self) is { } me && snapshot.Seats[me.Seat].Plays;
+            bool fully = joins && snapshot.Player(self)!.Value.FullyReady;
+            C3MenuParts.Say(readyNote, joins && !fully ? text.Key("ui.lobby.ready.note", "goes off if the host changes the rules") : null);
+            C3MenuParts.Say(fullNote, joins ? text.Key("ui.lobby.fully_ready.note", "stays on whatever the host changes") : null);
+            fullNote.parent.style.display = joins ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private const float ActionsRoom = C3MenuParts.BottomRoom;
         // The seats' rows before they scroll, in the expanded layout: the chat keeps the rest.
         private const int MostSeatRows = 16;
         private VisualElement startHolder = null!;
@@ -166,30 +255,56 @@ namespace C3UI.Screens.Lobby
             row.Insert(row.IndexOf(startHolder) + 1, fullReady);
         }
 
+        // The most waited-for players named; the rest are counted.
+        private const int MostNamedWaiting = 3;
+
+        // What the match still waits for, over Start: who is not ready, or
+        // why it cannot start yet.
+        private void ShowHostStatus(C3LobbySnapshot snapshot)
+        {
+            int asked = 0;
+            var waiting = new List<string>();
+            foreach (C3LobbyPlayer player in snapshot.Players)
+            {
+                if (player.IsHost || !snapshot.Seats[player.Seat].Plays) continue;
+                asked++;
+                if (!player.Ready) waiting.Add(text.StreamerNames.Display(player.Name, process.Settings.Current) ?? player.Name);
+            }
+            string blocked = startBlock is C3LobbyStartBlock.None or C3LobbyStartBlock.NotReady ? string.Empty
+                : C3CustomGameScreen.StartBlockText(text, startBlock);
+            string names = string.Join(", ", waiting.Take(MostNamedWaiting));
+            if (waiting.Count > MostNamedWaiting)
+                names += " " + text.Key("ui.lobby.proposal.more", "and %count% more").Replace("%count%", (waiting.Count - MostNamedWaiting).ToString());
+            readyStatus.text = waiting.Count > 0
+                ? text.Key("ui.lobby.status.waiting", "Waiting for: %players%").Replace("%players%", names) + (actionsHost != null ? string.Empty
+                    : "\n" + text.Key("ui.lobby.status.count", "Ready: %ready% of %players%")
+                        .Replace("%ready%", (asked - waiting.Count).ToString()).Replace("%players%", asked.ToString()))
+                : blocked.Length > 0 ? blocked
+                : text.Key("ui.lobby.status.can_start", "Everyone is ready: you can start");
+            readyStatus.style.display = DisplayStyle.Flex;
+            readyStatus.EnableInClassList("c3-lobby-ready-status-good", waiting.Count == 0 && blocked.Length == 0);
+            readyStatus.EnableInClassList("c3-lobby-ready-status-full", false);
+        }
+
         private void ShowReadiness(C3LobbySnapshot snapshot, C3LobbyPlayer? before, C3LobbyPlayer? me)
         {
             bool joins = !controls && me is { } seated && snapshot.Seats[seated.Seat].Plays;
             bool ready = joins && me!.Value.Ready, fully = joins && me!.Value.FullyReady;
             if (ready || !joins) ownUnready = readyDropped = false;
             else if (before is { Ready: true, IsHost: false }) readyDropped = !ownUnready;
-            int asked = 0, answered = 0;
-            foreach (C3LobbyPlayer player in snapshot.Players)
-            {
-                if (player.IsHost || !snapshot.Seats[player.Seat].Plays) continue;
-                asked++;
-                if (player.Ready) answered++;
-            }
-            readyStatus.text = joins
+            if (controls) ShowHostStatus(snapshot);
+            else readyStatus.text = joins
                 ? fully ? text.Key("ui.lobby.status.fully_ready", "You are fully ready")
                     : ready ? text.Key("ui.lobby.status.ready", "You are ready")
                     : readyDropped ? text.Key("ui.lobby.status.dropped", "The host changed the settings. Press Ready again")
                     : text.Key("ui.lobby.status.not_ready", "You are not ready")
-                : text.Key("ui.lobby.status.count", "Ready: %ready% of %players%")
-                    .Replace("%ready%", answered.ToString()).Replace("%players%", asked.ToString());
-            readyStatus.style.display = joins || controls && asked > 0 ? DisplayStyle.Flex : DisplayStyle.None;
-            bool good = joins ? ready : answered == asked;
-            readyStatus.EnableInClassList("c3-lobby-ready-status-good", good && !fully);
-            readyStatus.EnableInClassList("c3-lobby-ready-status-full", fully);
+                : string.Empty;
+            if (!controls)
+            {
+                readyStatus.style.display = joins ? DisplayStyle.Flex : DisplayStyle.None;
+                readyStatus.EnableInClassList("c3-lobby-ready-status-good", ready && !fully);
+                readyStatus.EnableInClassList("c3-lobby-ready-status-full", fully);
+            }
             fullReady.style.display = joins ? DisplayStyle.Flex : DisplayStyle.None;
             fullReady.Checked = fully;
             fullReady.EnableInClassList("c3-lobby-fully-ready", fully);
@@ -815,6 +930,7 @@ namespace C3UI.Screens.Lobby
                 // A start players hold up has the chat say who.
             }
             ShowReadiness(snapshot, previous?.Player(player), me);
+            if (actionsHost != null) ShowReadinessNotes(snapshot);
             RefreshFairTeams();
             RefreshStartAvailability();
             bool downloading = me is { Download: not C3LobbyDownload.None };
@@ -840,6 +956,7 @@ namespace C3UI.Screens.Lobby
 
         private void RefreshStartAvailability()
         {
+            if (controls && room != null) ShowHostStatus(room);
             if (settings.PresetFailure is { } failure)
             {
                 start.SetEnabled(false);
@@ -1524,7 +1641,7 @@ namespace C3UI.Screens.Lobby
                 slot => room.Players.Where(player => player.Seat == seats[slot]).Select(player => text.StreamerNames.Display(player.Name, process.Settings.Current)).FirstOrDefault()
                     ?? string.Empty,
                 index => Ally(index) || room.Seats[seats[index]].Nation != null, settings.LoadingPreview(setup, seats, Ally),
-                settings.PresetsPending ? null : settings.Presets);
+                settings.PresetsPending ? null : settings.Presets, Ally);
         }
 
         public void ShowLaunching()
@@ -2259,6 +2376,9 @@ namespace C3UI.Screens.Lobby
         {
             hostAdvice = advice;
             foreach (KeyValuePair<int, VisualElement> cell in playerCells) cell.Value.tooltip = ComputerText(cell.Key);
+            C3MenuParts.Say(connection, advice != null && advice.Computers.TryGetValue(self, out C3HostAdviceView.Computer own)
+                ? text.Key("ui.lobby.connection", "Your connection to the server: %ping% ms").Replace("%ping%", own.Ping.ToString()) : null,
+                advice != null && advice.Computers.TryGetValue(self, out own) && own.Ping >= 150 ? C3MenuParts.Busy : C3MenuParts.Quiet);
             C3LobbyPlayer? best = advice?.Best is { } id ? room?.Player(id) : null;
             hostAdviceRow.style.display = best == null ? DisplayStyle.None : DisplayStyle.Flex;
             if (best is not { } player) return;

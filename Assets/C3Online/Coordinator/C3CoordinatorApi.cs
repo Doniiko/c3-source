@@ -153,6 +153,19 @@ namespace C3Lobby
             return request;
         }
 
+        // The coordinator's front page tells anyone how many players and rooms
+        // it has, in words: the first number is the players.
+        internal static async Task<int?> PlayersNowAsync(Uri server, CancellationToken cancellationToken)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, Root(C3Build.Server?.Secure(server) ?? server));
+            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            using HttpResponseMessage response = await Http.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength is > 1000) return null;
+            string page = await response.Content.ReadAsStringAsync();
+            var count = System.Text.RegularExpressions.Regex.Match(page, @": (\d{1,5})\b");
+            return count.Success ? int.Parse(count.Groups[1].Value) : null;
+        }
+
         internal static async Task<JObject> CallAsync(
             Uri server,
             string coordinatorToken,

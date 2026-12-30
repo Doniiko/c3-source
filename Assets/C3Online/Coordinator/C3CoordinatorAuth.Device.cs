@@ -69,15 +69,21 @@ namespace C3Lobby
             Uri server,
             string coordinatorToken,
             DeviceAuthorization authorization,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            string key = "",
+            string nickname = ""
         )
         {
+            // Who plays here already: the account goes on as the same player.
+            var body = new JObject { ["client"] = authorization.ClientId };
+            if (key.Length != 0) body["key"] = key;
+            if (nickname.Length != 0) body["nickname"] = nickname;
             JObject json = await C3CoordinatorApi.CallAsync(
                 server,
                 coordinatorToken,
                 "device",
                 HttpMethod.Post,
-                new JObject { ["client"] = authorization.ClientId },
+                body,
                 null,
                 cancellationToken
             );

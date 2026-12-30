@@ -92,7 +92,7 @@ namespace C3UI.Screens.Settings
         }
 
         public event Action? Closed;
-        public void Show(C3ControlsRoot host) => modal.Show(host);
+        public void Show(C3ControlsRoot host) => C3Sidebar.Show(modal, host, "addons");
         // Off the screen: closed, or cleared away with its screen.
         public bool Shown => modal.panel != null;
         public void Close() => modal.Close();

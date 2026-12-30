@@ -279,6 +279,8 @@ namespace C3UI.Screens.Menu
         private readonly VisualElement playersSection;
         private readonly C3Flex players;
         private readonly VisualElement rulesSection;
+        // Once opened they stay open for the matches picked next.
+        private bool rulesOpen;
         private readonly C3Flex rules;
         private readonly VisualElement addonsSection;
         private readonly C3Flex addons;
@@ -286,8 +288,6 @@ namespace C3UI.Screens.Menu
         private readonly List<GridCell> factCells = new();
         private float arrangedWidth = float.NaN;
         private readonly C3Tooltip valueTooltip = new();
-        // The rows' status icons': their rows outlive a selection.
-        private readonly C3Tooltip iconTooltip = new();
         private readonly List<IDisposable> valueTooltips = new();
         private readonly C3ScreenNotice notice;
         private readonly IVisualElementScheduledItem searchUpdate;
@@ -417,7 +417,7 @@ namespace C3UI.Screens.Menu
             (Resources.Load<VisualTreeAsset>("C3LoadGameScreen")
                 ?? throw new InvalidOperationException("C3LoadGameScreen.uxml is missing.")).CloneTree(this);
             Modal = this.Q<C3Modal>("load-game-modal");
-            Modal.SetTitleKey("loadgame.loadgame", "Load Game");
+            Modal.SetTitleKey("ui.menu.saves", "Saves and Replays");
             // Escape and the close button; a launch in progress keeps the screen.
             Modal.DismissRequested += () =>
             {
@@ -445,6 +445,27 @@ namespace C3UI.Screens.Menu
             KindSelect.choices = kinds.Select(KindKey).ToList();
             KindSelect.SetValueWithoutNotify(KindKey(FileKind.All));
             KindSelect.RegisterValueChangedCallback(_ => Populate());
+            // Each kind on a button of its own, in the select's place.
+            var tabs = new C3Flex { name = "kinds", Direction = C3FlexDirection.Row, Gap = C3Space.Inset, Align = C3FlexAlign.Center };
+            foreach (FileKind each in kinds)
+            {
+                var tab = new C3Button(KindKey(each)) { name = "kind-" + each.ToString().ToLowerInvariant(), Size = C3ButtonSize.Small };
+                tab.Checked = each == FileKind.All;
+                tab.clicked += () =>
+                {
+                    KindSelect.index = Array.IndexOf(kinds, each);
+                    foreach (C3Button other in tabs.Query<C3Button>().ToList()) other.Checked = other == tab;
+                };
+                tabs.Add(tab);
+            }
+            KindSelect.style.display = DisplayStyle.None;
+            this.Q("kind-label").style.display = DisplayStyle.None;
+            this.Q("sort-label").style.display = DisplayStyle.None;
+            this.Q("kind-bar").Add(tabs);
+            C3Flex topBar = this.Q<C3Flex>("top-bar"), filters = this.Q<C3Flex>("filters");
+            filters.style.flexGrow = 1;
+            filters.Justify = C3FlexJustify.SpaceBetween;
+            topBar.Gap = C3Space.Panel;
             // Save lists only the files it may replace; Missions lists campaigns in order.
             this.Q("kind-bar").style.display = Shown(!saving && !missionsOnly);
             this.Q("sort-bar").style.display = Shown(!missionsOnly);
@@ -463,15 +484,11 @@ namespace C3UI.Screens.Menu
             table = this.Q<C3Table>("files-table");
             table.Scroll.name = "files-scroll";
             table.Scroll.verticalScrollerVisibility = ScrollerVisibility.AlwaysVisible;
-            // The status icons' column has no heading and insets its icons itself.
             (string? Key, string Fallback, float Width)[] columns = missionsOnly
                 ? new[] { ((string?)"ui.load_game.name", "Name", 0f) }
-                : new[]
-                {
-                    ((string?)null, "", 98f), ("ui.load_game.name", "Name", 0f), ("ui.load_game.map", "Map", 210f),
-                    ("endgamestatistics.players", "Players", 84f), ("ui.load_game.game_time", "Game time", 100f),
-                    ("ui.load_game.saved", "Saved", 158f)
-                };
+                : new[] { ((string?)"ui.load_game.name", "Name", 0f) };
+            // A row says itself what its parts are.
+            if (!missionsOnly) table.ShowHeader = false;
             table.SetColumns(columns.Select((column, index) =>
             {
                 (string? key, string fallback, float width) = column;
@@ -554,6 +571,30 @@ namespace C3UI.Screens.Menu
             C3Button openFolder = this.Q<C3Button>("open-folder");
             openFolder.SetCaptionKey("ui.folders.open", "Open folder");
             openFolder.style.display = Shown(!missionsOnly);
+            // Beside the buttons a match opens by, the rest is links.
+            var links = new C3Flex { name = "file-links", Direction = C3FlexDirection.Row, Gap = C3Space.Panel, Align = C3FlexAlign.Center };
+            C3Flex bottom = this.Q<C3Flex>("bottom-bar");
+            links.Add(C3MenuParts.Link(openFolder));
+            links.Add(C3MenuParts.Link(DeleteButton));
+            bottom.Insert(0, links);
+            // The rules of a match are many and seldom asked for: they open on a click.
+            var openRules = C3MenuParts.Link(new C3Button { name = "open-rules" });
+            openRules.SetCaptionKey("ui.load_game.match_rules", "The rules of this match");
+            openRules.style.alignSelf = Align.FlexStart;
+            Label rulesTitle = this.Q<Label>("rules-title");
+            rulesSection.Insert(0, openRules);
+            void ShowRules()
+            {
+                rules.style.display = rulesTitle.style.display = Shown(rulesOpen);
+                rulesSection.Q<C3Rule>().style.display = Shown(rulesOpen);
+                openRules.style.display = Shown(!rulesOpen);
+            }
+            openRules.clicked += () =>
+            {
+                rulesOpen = true;
+                ShowRules();
+            };
+            ShowRules();
             if (missionsOnly)
             {
                 this.Q("bottom-bar").style.justifyContent = Justify.FlexEnd;
@@ -761,7 +802,7 @@ namespace C3UI.Screens.Menu
                 };
             loading.ShowMatch(process, all.Select((player, index) => new C3LoadingPlayer(text.FilePlayerName(player, process.Settings.Current),
                     C3LoadingScreen.Allied(teams, local, index) ? CountryOf(text, player, entry.HiddenNations) : "?", player.team,
-                    player.color, text.FileBotLabel(player))).ToList(), settings, loadingMinimap?.Invoke());
+                    player.color, text.FileBotLabel(player), local != null && C3LoadingScreen.Allied(teams, local, index))).ToList(), settings, loadingMinimap?.Invoke());
         }
 
         public void ShowLaunching()
@@ -782,6 +823,31 @@ namespace C3UI.Screens.Menu
             // The notice hands focus back to the list when it closes.
             List.Focus();
             notice.Show(message, details);
+        }
+
+        // The newest match Load Game would continue, in words for the main menu.
+        internal static async Task<(string Path, string What, string When)?> FindLastAsync(C3Process process, C3UiText text)
+        {
+            string saved = process.UserData.Matches;
+            C3MatchPresets presets = C3MatchPresets.None;
+            C3MatchListing? last = await Task.Run(() => C3MatchFiles.List(saved, quiet: true, cached: true)
+                .Find(listing => listing is { Problem: null, InProgress: false, CanContinue: true }));
+            if (last == null) return null;
+            try
+            {
+                presets = await C3WorldCatalogLoader.SummaryPresetsAsync(process.Install, C3MatchRules.Default);
+            }
+            // The map goes unnamed, its players and time still tell the match.
+            catch (Exception exception) when (exception is IOException or InvalidDataException or C3PresetLoadException) { }
+            var entry = new Entry(last, presets);
+            entry.Localize(text);
+            string players = entry.Players.Length == 0 ? string.Empty
+                : text.Key("ui.menu.resume.players", "%count% players").Replace("%count%", entry.Players);
+            string day = last.Date.Date == DateTime.Today ? text.Key("ui.menu.resume.today", "today at %time%")
+                : last.Date.Date == DateTime.Today.AddDays(-1) ? text.Key("ui.menu.resume.yesterday", "yesterday at %time%")
+                : last.Date.ToString("dd.MM", CultureInfo.InvariantCulture) + ", %time%";
+            return (last.Path, string.Join(", ", new[] { entry.Map, players }.Where(part => part.Length > 0 && part != "?")),
+                day.Replace("%time%", entry.Time));
         }
 
         private async Task LoadAsync(string gameRoot)
@@ -1263,77 +1329,89 @@ namespace C3UI.Screens.Menu
                 row.Add(reason);
                 return row;
             }
-            var name = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Tight };
-            Label title = Cell(entry.Title, 0);
-            title.style.flexGrow = 0;
-            name.Add(title);
-            VisualElement cells = table.Row(Icons(entry), name, Cell(entry.Map, 0),
-                Cell(entry.Players, 0), Cell(entry.GameTime, 0), Cell(SavedOf(entry), 0));
-            cells.AddToClassList("c3-load-game-row");
-            bool unreadable = (entry.Listing ?? entry.SavedMap)?.Problem != null;
-            if (unreadable || (entry.Listing ?? entry.SavedMap) is { Compatible: false })
+            // What was played over where and how long, what the file is in
+            // words, and when it was saved.
+            Label Line(string content, float size, Color color)
             {
-                if (unreadable) cells.AddToClassList("c3-load-game-row-unusable");
-                string reason = unreadable
-                    ? text.Key("ui.load_game.unreadable", "unreadable")
-                    : text.Key("ui.load_game.incompatible", "incompatible");
-                Label suffix = Cell("(" + reason + ")", 0);
-                suffix.AddToClassList("c3-load-game-unusable");
-                name.Add(suffix);
+                Label line = Cell(content, 0);
+                line.style.flexGrow = 0;
+                line.style.fontSize = size;
+                line.style.color = color;
+                return line;
             }
-            else if (entry.Unplayable)
+            C3MatchListing? file = entry.Listing ?? entry.SavedMap;
+            bool unreadable = file?.Problem != null;
+            var words = new VisualElement();
+            words.style.flexGrow = 1;
+            words.style.flexShrink = 1;
+            words.style.flexBasis = 0;
+            words.style.minWidth = 0;
+            words.Add(Line(entry.Title, 19, unreadable || entry.Unplayable ? C3MenuParts.Quiet : C3MenuParts.Bright));
+            string about = string.Join(", ", new[]
             {
-                cells.AddToClassList("c3-load-game-row-unusable");
-                Label suffix = Cell("(" + text.Key("ui.load_game.unplayable", "not playable") + ")", 0);
-                suffix.AddToClassList("c3-load-game-unusable");
-                name.Add(suffix);
-            }
-            else if (entry.Listing is { Unfinished: true } unfinished)
+                entry.Map,
+                entry.Players.Length == 0 ? string.Empty : text.Key("ui.menu.resume.players", "players: %count%").Replace("%count%", entry.Players),
+                entry.GameTime
+            }.Where(part => part.Length > 0));
+            words.Add(Line(about, 15, C3MenuParts.Quiet));
+
+            var told = new List<string>();
+            Color colour = C3MenuParts.Quiet;
+            if (unreadable) (told, colour) = (new List<string> { text.Key("ui.load_game.unreadable", "unreadable") }, C3MenuParts.Bad);
+            else
             {
-                Label suffix = Cell("(" + (unfinished.InProgress
-                    ? text.Key("ui.load_game.in_progress", "in progress")
-                    : text.Key("ui.load_game.unfinished", "unfinished")) + ")", 0);
-                suffix.AddToClassList("c3-load-game-unfinished");
-                name.Add(suffix);
+                if (file is { Compatible: false })
+                {
+                    told.Add(text.Key("ui.load_game.incompatible", "incompatible"));
+                    colour = C3MenuParts.Bad;
+                }
+                else if (entry.Unplayable)
+                {
+                    told.Add(text.Key("ui.load_game.unplayable", "not playable"));
+                    colour = C3MenuParts.Bad;
+                }
+                else if (entry.Listing is { Meta: { finished: true } }) colour = C3MenuParts.Good;
+                else if (entry.Listing is { Unfinished: true } or { Save: not null }) colour = C3MenuParts.Busy;
+                if (entry.Listing is { Unfinished: true } unfinished)
+                    told.Add(unfinished.InProgress
+                        ? text.Key("ui.load_game.in_progress", "in progress")
+                        : text.Key("ui.load_game.unfinished", "unfinished"));
+                told.AddRange(Marks(entry).Where(mark => mark != null).Select(mark => text.Key(mark!.Value.Key, mark.Value.Fallback)));
             }
-            return cells;
+            Label what = Line(string.Join(", ", told.Select(word => word.Length == 0 ? word : char.ToLower(word[0]) + word[1..])), 15, colour);
+            what.name = "what";
+            what.style.flexShrink = 0;
+            what.style.maxWidth = 460;
+            what.style.unityTextAlign = TextAnchor.MiddleRight;
+            Label when = Line(entry.Date.Date >= DateTime.Today.AddDays(-1) && entry.Date.Date <= DateTime.Today ? entry.Time : entry.Day, 16, C3MenuParts.Quiet);
+            when.style.width = 92;
+            when.style.flexShrink = 0;
+            when.style.unityTextAlign = TextAnchor.MiddleRight;
+            var line = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Gap };
+            line.style.height = 56;
+            line.Add(words);
+            line.Add(what);
+            line.Add(when);
+            return table.Row(line);
         }
 
-        // Fixed slots, so one meaning always lines up in one place: how the
-        // file goes on (a save, autosaves only or a replay only), online,
-        // cheats, finished.
-        private VisualElement Icons(Entry entry)
+        // What the entry is, one place for each kind of mark.
+        private static (string Icon, string Key, string Fallback)?[] Marks(Entry entry)
         {
-            var icons = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Tight };
-            icons.style.paddingLeft = (float)C3Space.Inset;
             C3MatchListing? listing = entry.Listing;
-            if (listing?.Problem != null) return icons;
             (string Icon, string Key, string Fallback)? kind = entry.SavedMap != null ? ("saved-map", "ui.load_game.icon_saved_map", "Saved map")
                 : listing == null ? ("original-map", "ui.load_game.icon_original_map", "Original map")
                 : listing.Save != null ? ("save", "ui.load_game.icon_save", "Saved by hand")
                 : listing.Auto != null ? ("auto", "ui.load_game.icon_auto", "Autosaves only")
                 : listing.CanWatch ? ("replay", "ui.load_game.icon_replay", "Replay only")
                 : null;
-            foreach ((string Icon, string Key, string Fallback)? slot in new[]
+            return new[]
                      {
                          kind,
                          listing?.Meta.humans > 1 ? ("online", "ui.load_game.icon_online", "Online match") : null,
                          listing?.Cheats == true ? ("cheats", "ui.load_game.icon_cheats", "Cheats on") : null,
                          listing?.Meta.finished == true ? ("finished", "ui.load_game.icon_finished", "Match finished") : null
-                     })
-            {
-                var icon = new VisualElement { pickingMode = PickingMode.Ignore };
-                icon.AddToClassList("c3-load-game-icon");
-                if (slot is { } shown)
-                {
-                    icon.AddToClassList("c3-load-game-icon-" + shown.Icon);
-                    icon.pickingMode = PickingMode.Position;
-                    string tip = text.Key(shown.Key, shown.Fallback);
-                    iconTooltip.Bind(icon, () => C3TooltipContent.Text(tip));
-                }
-                icons.Add(icon);
-            }
-            return icons;
+                     };
         }
 
         // width 0 takes the rest of the row.
@@ -1392,6 +1470,15 @@ namespace C3UI.Screens.Menu
             C3UiText.Literal(description, entry?.Description ?? string.Empty);
             description.style.display = Shown(entry is { Description: { Length: > 0 } });
             if (entry == null) return;
+            // The list's icons in words.
+            if (listing is not { Problem: not null })
+            {
+                var words = Marks(entry).Where(mark => mark != null).Select(mark => text.Key(mark!.Value.Key, mark.Value.Fallback)).ToList();
+                if (listing is { Unfinished: true })
+                    words.Add(listing.InProgress ? text.Key("ui.load_game.in_progress", "in progress") : text.Key("ui.load_game.unfinished", "unfinished"));
+                if (words.Count > 0)
+                    factCells.Add(Cell(text.Key("ui.load_game.what", "What it is"), string.Join(", ", words), null, wide: true, wrap: true));
+            }
             factCells.Add(Cell(text.Key("ui.load_game.file", "File"), entry.FileName,
                 "c3-load-game-secondary", wide: true));
             if (entry.Original)

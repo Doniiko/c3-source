@@ -5,6 +5,7 @@ using System;
 using System.IO;
 using C3Runtime;
 using C3UI.Controls;
+using C3UI.Screens.Lobby;
 using C3UI.Screens.Menu;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -22,7 +23,8 @@ namespace C3Presentation
 
         // Its presence in the player's data folder says the player confirmed
         // a name, which may well be the system's.
-        private string NamePickedFile => Path.Combine(process.UserData.Root, "player-name-picked");
+        private string NamePickedFile => NamePickedFileOf(process);
+        internal static string NamePickedFileOf(C3Process process) => Path.Combine(process.UserData.Root, "player-name-picked");
 
         private void AskPlayerName()
         {
@@ -50,7 +52,24 @@ namespace C3Presentation
             input.style.width = 240;
             VisualElement buttons = paper.Q("buttons");
             buttons.parent.Insert(buttons.parent.IndexOf(buttons), input);
-            void Check() => paper.ConfirmButton.SetEnabled(C3OnlinePresence.ValidNickname.IsMatch(input.value.Trim()));
+            // The same name, and on to signing in: online play keeps it for the player.
+            C3Button? telegram = process.Config.Server.Coordinator is { Length: > 0 }
+                ? new C3Button("@ui.player_name.telegram") { name = "ask-player-name-telegram", Size = C3ButtonSize.Large }
+                : null;
+            if (telegram != null)
+            {
+                telegram.style.alignSelf = Align.Center;
+                telegram.style.marginTop = 12;
+                // One line: the skin's widths are too narrow for it.
+                telegram.style.width = telegram.style.maxWidth = 300;
+                buttons.parent.Insert(buttons.parent.IndexOf(buttons) + 1, telegram);
+            }
+            void Check()
+            {
+                bool valid = C3OnlinePresence.ValidNickname.IsMatch(input.value.Trim());
+                paper.ConfirmButton.SetEnabled(valid);
+                telegram?.SetEnabled(valid);
+            }
             input.RegisterValueChangedCallback(_ => Check());
             input.RegisterCallback<KeyDownEvent>(evt =>
             {
@@ -79,6 +98,13 @@ namespace C3Presentation
                 catch (Exception exception) { Debug.LogException(exception); }
             }
             paper.Confirmed += Confirm;
+            if (telegram != null)
+                telegram.clicked += () =>
+                {
+                    Confirm();
+                    multiplayerMode = C3MultiplayerMode.Online;
+                    OpenMultiplayer(null, signIn: true);
+                };
             paper.Cancelled += () =>
             {
                 nameSettled = true;

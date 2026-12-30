@@ -35,7 +35,14 @@ namespace C3UI.Screens.Settings
         private readonly C3Button resetHotkeys;
         private readonly VisualElement hotkeyActions;
         private readonly List<Category> categories = new();
-        private readonly List<(VisualElement Header, Category Category, int Start)> sections = new();
+        private readonly List<(VisualElement Header, List<C3SettingsItem> Items)> sections = new();
+        // Shown on their category's page only once the player asks for them; a search finds them all the same.
+        private readonly HashSet<C3SettingsItem> advanced = new();
+        // Another page's settings repeated on the first one: a search finds the page's own.
+        private readonly HashSet<C3SettingsItem> repeated = new();
+        private readonly C3Button showAdvanced = new() { name = "show-advanced" };
+        private readonly Label unsaved = C3MenuParts.Note("settings-unsaved", 16);
+        private bool advancedShown;
         private readonly List<Action> refreshEditors = new();
         private C3SettingsValues draft;
         // An Apply is running: it holds Apply and Cancel until it ends.
@@ -130,13 +137,28 @@ namespace C3UI.Screens.Settings
             search = modal.Q<C3Input>("settings-search");
             search.RegisterValueChangedCallback(_ => Filter());
             navigation = modal.Q<VisualElement>("settings-categories");
+            // The pages are a list on the left, under the search.
+            var list = new C3Skin { name = "settings-list" };
+            list.style.width = 232;
+            list.style.flexShrink = 0;
+            navigation.parent.Insert(navigation.parent.IndexOf(navigation), list);
+            list.Add(navigation);
+            ((C3Flex)navigation).Gap = C3Space.None;
+            navigation.style.width = StyleKeyword.Auto;
+            navigation.style.alignSelf = UnityEngine.UIElements.Align.Stretch;
+            search.style.width = StyleKeyword.Auto;
+            search.style.alignSelf = UnityEngine.UIElements.Align.Stretch;
+            search.style.height = 30;
+            search.style.marginLeft = search.style.marginRight = search.style.marginTop = search.style.marginBottom = (float)C3Space.Inset;
+            navigation.Insert(0, search);
+            modal.DesignSize = new Vector2(1500, 967);
             pageHeading = modal.Q<C3SkinHeader>("settings-page-heading");
             scroll = modal.Q<C3ScrollView>("settings-scroll");
             scroll.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
             scroll.verticalScrollerVisibility = ScrollerVisibility.AlwaysVisible;
             // MetalV separates the items from the scrollbar.
             scroll.VerticalRail.Add(new C3Rule { Orientation = C3RuleOrientation.Vertical });
-            rows = new C3Flex { name = "settings-items", Gap = C3Space.Gap, Padding = new C3Insets(C3Space.Inset) };
+            rows = new C3Flex { name = "settings-items", Gap = C3Space.None };
             C3Tooltip.Prefer(rows, C3TooltipPlacement.Beside);
             scroll.Add(rows);
             BuildPages();
@@ -156,7 +178,36 @@ namespace C3UI.Screens.Settings
             // Beside Cancel and Apply: the build line's note runs right past its column.
             hotkeyActions.style.justifyContent = Justify.FlexEnd;
             hotkeyActions.Add(resetHotkeys);
-            modal.Q("settings-lead").Add(hotkeyActions);
+            // Everything as it first was, on the page only: Save keeps it, Cancel does not.
+            C3Button restore = C3MenuParts.Link(new C3Button { name = "restore-settings" });
+            restore.SetCaptionKey("ui.settings.restore", "Reset all settings");
+            restore.style.marginRight = (float)C3Space.Panel;
+            restore.clicked += () =>
+            {
+                // Who the player is, their language and their keys are no settings gone wrong.
+                string[] kept = { "player-name-item", "locale-item", "hotkeys-item" };
+                foreach (Category category in categories)
+                    foreach (C3SettingsItem row in category.Rows)
+                        if (!kept.Contains(row.name)) row.Restore();
+                process.Settings.PreviewAudio(draft);
+                Refresh();
+            };
+            foreach (string name in new[] { "settings-cancel", "settings-save" })
+            {
+                C3Button button = modal.Q<C3Button>(name);
+                button.Size = C3ButtonSize.Medium;
+                button.style.width = button.style.minWidth = button.style.maxWidth = 180;
+                button.style.paddingLeft = button.style.paddingRight = 16;
+            }
+            modal.Q("settings-actions").style.height = 45;
+            modal.Q<C3Button>("settings-save").SetCaptionKey("ui.settings.save", "Save");
+            C3UiText.ApplyKey(unsaved, "ui.settings.unsaved", "There are unsaved changes", text);
+            unsaved.style.color = C3MenuParts.Busy;
+            unsaved.style.marginLeft = (float)C3Space.Panel;
+            VisualElement lead = modal.Q("settings-lead");
+            lead.Insert(0, restore);
+            lead.Add(hotkeyActions);
+            lead.Add(unsaved);
 
             cancel = modal.Q<C3Button>("settings-cancel");
             cancel.clicked += modal.RequestDismissal;
@@ -178,8 +229,12 @@ namespace C3UI.Screens.Settings
         public void Show(C3ControlsRoot host)
         {
             hotkeys.Definitions = host.AssetProvider?.Catalog.Hotkeys ?? C3Hotkeys.Definitions;
-            modal.Show(host);
+            C3Sidebar.Show(modal, host, "settings");
+            // The menu under it shows the build line itself.
+            besideMenu = modal.style.right.keyword == StyleKeyword.Undefined && modal.style.right.value.value > 0;
+            Filter();
         }
+        private bool besideMenu;
         // Off the screen: closed, or cleared away with its screen.
         public bool Shown => modal.panel != null;
 
@@ -228,12 +283,11 @@ namespace C3UI.Screens.Settings
         {
             void Section(Category category, string id, string title, string? description = null)
             {
-                var header = new Label { name = id + "-section" };
-                C3UiText.Apply(header, title, text);
-                header.AddToClassList("c3-custom-game-rule-heading");
-                header.AddToClassList("c3-section-title");
-                header.styleSheets.Add(Resources.LoadAll<StyleSheet>("C3CustomGameV2")
-                    .Single(sheet => sheet.name == "C3CustomGameV2"));
+                var header = new C3SkinHeader { name = id + "-section", Title = title };
+                Label words = header.Q<Label>("title");
+                words.style.fontSize = 18;
+                words.style.color = C3MenuParts.Accent;
+                words.style.marginLeft = (float)C3Space.Tight;
                 VisualElement heading = header;
                 if (description != null)
                 {
@@ -243,11 +297,17 @@ namespace C3UI.Screens.Settings
                     var line = new Label { name = id + "-description" };
                     C3UiText.Apply(line, description, text);
                     line.AddToClassList("c3-settings-item-description");
+                    line.style.fontSize = 15;
+                    line.style.marginLeft = line.style.marginRight = (float)C3Space.Gap;
                     heading.Add(line);
                 }
                 rows.Add(heading);
-                sections.Add((heading, category, category.Rows.Count));
+                category.Section = new List<C3SettingsItem>();
+                sections.Add((heading, category.Section));
             }
+
+            Category home = AddCategory("home", "@ui.settings.category.home");
+            BuildHome(home, (id, title) => Section(home, id, title));
 
             Category general = AddCategory("general", "@ui.settings.category.general");
             Section(general, "game", "@ui.settings.section.game");
@@ -365,7 +425,9 @@ namespace C3UI.Screens.Settings
                 value => draft.FerryLandingSpots = value, process.Settings.Defaults.FerryLandingSpots));
 
             Category graphics = AddCategory("graphics", "@ui.settings.category.graphics");
-            Section(graphics, "display", "@ui.settings.section.display");
+            Section(graphics, "main-quality", "@ui.settings.section.quality");
+            Section(graphics, "main-display", "@ui.settings.section.display");
+            Section(graphics, "display", "@ui.settings.section.display_more");
             AddToggle(graphics, "fullscreen", "@ui.settings.fullscreen.title", "@ui.settings.fullscreen.description",
                 () => draft.Fullscreen, value => draft.Fullscreen = value, process.Settings.Defaults.Fullscreen)
                 .Q<C3Checkbox>().RegisterValueChangedCallback(_ => Filter());
@@ -490,14 +552,8 @@ namespace C3UI.Screens.Settings
                 value => draft.ScreenSpaceAmbientOcclusion = value,
                 process.Settings.Defaults.ScreenSpaceAmbientOcclusion);
 
-            Section(graphics, "quality", "@ui.settings.section.quality");
-            AddSelect(graphics, "graphics-preset", "@ui.settings.graphics_preset.title",
-                "@ui.settings.graphics_preset.description",
-                lowMediumHigh.Append("@settings.text.presetcustom").ToArray(),
-                () => (int)draft.GraphicsPresetAmong(process.Settings.Enhancements),
-                value => draft.ApplyGraphicsPreset((C3GraphicsPreset)value, process.Settings.Enhancements),
-                (int)process.Settings.Defaults.GraphicsPresetAmong(process.Settings.Enhancements),
-                reset: () => draft.CopyGraphicsPreset(process.Settings.Defaults, process.Settings.Enhancements));
+            Section(graphics, "quality", "@ui.settings.section.quality_more");
+            AddQualityCards(graphics);
             AddSelect(graphics, "texture-filtering", "@ui.settings.texture_filtering.title",
                 "@ui.settings.texture_filtering.description",
                 new[]
@@ -551,6 +607,8 @@ namespace C3UI.Screens.Settings
                     () => draft.Enhancement(enhancement), value => draft.SetEnhancement(enhancement, value),
                     process.Settings.Defaults.Enhancement(enhancement));
 
+            ArrangeGraphics(graphics);
+
             Category audio = AddCategory("audio", "@ui.settings.category.audio");
             AddSlider(audio, "master-volume", "@ui.settings.master_volume.title", "@ui.settings.master_volume.description", 0, 1,
                 () => draft.MasterVolume, value =>
@@ -593,7 +651,7 @@ namespace C3UI.Screens.Settings
             AddToggle(audio, "chat-sound", "@ui.settings.chat_sound.title", "@ui.settings.chat_sound.description",
                 () => draft.ChatSound, value => draft.ChatSound = value, process.Settings.Defaults.ChatSound);
 
-            Category hotkeyCategory = AddCategory("hotkeys", "@settings.text.keybinding");
+            Category hotkeyCategory = AddCategory("hotkeys", "@ui.settings.category.hotkeys");
             hotkeys = new C3HotkeysPanel(text, draft.Hotkeys, value =>
             {
                 draft.Hotkeys = value;
@@ -708,9 +766,55 @@ namespace C3UI.Screens.Settings
             return 0;
         }
 
-        // Who the player is in rooms and online.
-        private void BuildProfile(Category general)
+        // A few choices side by side, the current one lit.
+        private C3Flex Choices(string id, string[] captions, Func<int> read, Action<int> write, float width)
         {
+            var editor = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Tight };
+            var buttons = new List<C3Button>();
+            for (int index = 0; index < captions.Length; index++)
+            {
+                int choice = index;
+                var button = new C3Button(captions[index]) { name = id + "-" + index, Size = C3ButtonSize.Small };
+                button.style.width = button.style.minWidth = button.style.maxWidth = width;
+                button.clicked += () =>
+                {
+                    write(choice);
+                    Changed();
+                };
+                buttons.Add(button);
+                editor.Add(button);
+            }
+            refreshEditors.Add(() =>
+            {
+                for (int index = 0; index < buttons.Count; index++) buttons[index].Checked = index == read();
+            });
+            return editor;
+        }
+
+        private C3Flex QualityChoices(string id, float width) => Choices(id, new[] { "@ui.settings.quality.name.low", "@ui.settings.quality.name.medium", "@ui.settings.quality.name.high" },
+            () => (int)draft.GraphicsPresetAmong(process.Settings.Enhancements),
+            value => draft.ApplyGraphicsPreset((C3GraphicsPreset)value, process.Settings.Enhancements), width);
+
+        private C3SettingsItem AddQuality(Category category, string id, string title, string description, VisualElement editor)
+        {
+            C3SettingsItem item = AddRow(category, id, title, description, editor,
+                () => draft.CopyGraphicsPreset(process.Settings.Defaults, process.Settings.Enhancements),
+                () => draft.GraphicsPresetAmong(process.Settings.Enhancements) != process.Settings.Defaults.GraphicsPresetAmong(process.Settings.Enhancements));
+            // With none of the three lit, why.
+            Label told = item.Q<Label>("description");
+            refreshEditors.Add(() =>
+            {
+                bool custom = draft.GraphicsPresetAmong(process.Settings.Enhancements) == C3GraphicsPreset.Custom;
+                C3UiText.Apply(told, custom ? "@ui.settings.quality.custom" : description, text);
+                told.style.display = custom || id != "graphics-preset" ? DisplayStyle.Flex : DisplayStyle.None;
+            });
+            return item;
+        }
+
+        // What a new player sets, and all most ever touch.
+        private void BuildHome(Category home, Action<string, string> section)
+        {
+            section("you", "@ui.settings.section.you");
             var playerName = new C3Input(string.Empty) { name = "player-name-input" };
             // Empty means the OS user name, which the placeholder shows.
             playerName.Q<TextField>().maxLength = 32;
@@ -725,15 +829,9 @@ namespace C3UI.Screens.Settings
                 playerName.SetEnabled(!draft.StreamerMode);
                 playerName.tooltip = draft.StreamerMode ? text.Translate("@ui.settings.streamer_mode.hidden") : null;
             });
-            AddRow(general, "player-name", "@ui.settings.player_name.title", "@ui.settings.player_name.description", playerName,
+            AddRow(home, "player-name", "@ui.settings.player_name.title", "@ui.settings.player_name.description", playerName,
                 () => draft.PlayerName = process.Settings.Defaults.PlayerName,
                 () => draft.EffectivePlayerName != process.Settings.Defaults.EffectivePlayerName);
-            AddToggle(general, "streamer-mode", "@ui.settings.streamer_mode.title", "@ui.settings.streamer_mode.description",
-                () => draft.StreamerMode, value => draft.StreamerMode = value, process.Settings.Defaults.StreamerMode);
-            AddToggle(general, "discord-activity", "@ui.settings.discord_activity.title",
-                "@ui.settings.discord_activity.description", () => draft.DiscordActivity,
-                value => draft.DiscordActivity = value, process.Settings.Defaults.DiscordActivity);
-
             // Only rooms use the preferred colour; wrap into rows of nine.
             // A flex gap trails every swatch but the last, shifting the last row
             // off the columns, so each column but the first leads with the gap.
@@ -744,14 +842,30 @@ namespace C3UI.Screens.Settings
             colors.style.flexShrink = 0;
             colors.style.flexWrap = Wrap.Wrap;
             // 31 is --c3-size-flag-width, the swatch width in C3Settings.uss.
-            colors.style.width = ColorColumns * 31 + (ColorColumns - 1) * (float)C3Space.Gap;
+            float whole = ColorColumns * 31 + (ColorColumns - 1) * (float)C3Space.Gap;
+            // The first few and the chosen one; all of them on a click.
+            const int FirstColors = 5;
+            bool allColors = false;
             var flags = new List<(C3Button Button, C3Image Flag)>();
+            var more = C3MenuParts.Link(new C3Button { name = "more-colors" });
+            more.SetCaptionKey("ui.settings.player_color.more", "more");
+            more.clicked += () =>
+            {
+                allColors = true;
+                ShowColor();
+            };
+            var editor = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Gap };
+            editor.Add(colors);
+            editor.Add(more);
             void ShowColor()
             {
+                colors.style.width = allColors ? whole : StyleKeyword.Auto;
+                more.style.display = allColors ? DisplayStyle.None : DisplayStyle.Flex;
                 for (int index = 0; index < flags.Count; index++)
                 {
                     bool chosen = index == draft.PlayerColor;
                     flags[index].Button.Checked = chosen;
+                    flags[index].Button.style.display = allColors || chosen || index < FirstColors ? DisplayStyle.Flex : DisplayStyle.None;
                     flags[index].Flag.Source = chosen ? "hud-material://customgame.flag.2" : "hud-material://customgame.flag.1";
                 }
             }
@@ -781,9 +895,127 @@ namespace C3UI.Screens.Settings
             }
 
             refreshEditors.Add(ShowColor);
-            AddRow(general, "player-color", "@ui.settings.player_color.title", "@ui.settings.player_color.description",
-                colors, () => draft.PlayerColor = process.Settings.Defaults.PlayerColor,
+            AddRow(home, "player-color", "@ui.settings.player_color.title", "@ui.settings.player_color.description",
+                editor, () => draft.PlayerColor = process.Settings.Defaults.PlayerColor,
                 () => draft.PlayerColor != process.Settings.Defaults.PlayerColor);
+
+            section("home-screen", "@ui.settings.section.display");
+            repeated.Add(AddQuality(home, "home-quality", "@ui.settings.home.quality", "@ui.settings.home.quality.description",
+                QualityChoices("home-quality", 124)));
+            repeated.Add(AddSlider(home, "home-brightness", "@ui.settings.image_brightness.title", "@ui.settings.image_brightness.description",
+                C3SettingsValues.MinimumImageBrightness, C3SettingsValues.MaximumImageBrightness,
+                () => draft.ImageBrightness, value => draft.ImageBrightness = value, process.Settings.Defaults.ImageBrightness));
+            float usual = process.Settings.Defaults.InterfaceScale;
+            float[] sizes = { usual * 0.85f, usual, usual * 1.2f };
+            repeated.Add(AddRow(home, "home-size", "@ui.settings.home.size", "@ui.settings.home.size.description",
+                Choices("home-size", new[] { "@ui.settings.home.size.small", "@ui.settings.home.size.usual", "@ui.settings.home.size.large" },
+                    () => Array.FindIndex(sizes, size => Mathf.Abs(size - draft.InterfaceScale) < 0.005f),
+                    value => draft.InterfaceScale = sizes[value], 124),
+                () => draft.InterfaceScale = usual, () => draft.InterfaceScale != usual));
+            section("home-sound", "@ui.settings.section.sound_camera");
+            repeated.Add(AddSlider(home, "home-volume", "@ui.settings.master_volume.title", "@ui.settings.master_volume.description", 0, 1,
+                () => draft.MasterVolume, value =>
+                {
+                    draft.MasterVolume = value;
+                    process.Settings.PreviewAudio(draft);
+                }, process.Settings.Defaults.MasterVolume));
+            repeated.Add(AddToggle(home, "home-edge-scrolling", "@ui.settings.edge_scrolling.title", "@ui.settings.edge_scrolling.description",
+                () => draft.EdgeScrolling, value => draft.EdgeScrolling = value, process.Settings.Defaults.EdgeScrolling));
+        }
+
+        // The picture's page opens on what changes most; the rest waits under a link.
+        private void ArrangeGraphics(Category graphics)
+        {
+            var taken = new HashSet<C3SettingsItem>();
+            void Gather(string section, params string[] ids)
+            {
+                VisualElement header = rows.Children().First(child => child.name == section + "-section");
+                List<C3SettingsItem> items = sections.First(each => each.Header == header).Items;
+                int at = rows.IndexOf(header);
+                foreach (string id in ids)
+                {
+                    C3SettingsItem item = graphics.Rows.First(row => row.name == id + "-item");
+                    foreach ((VisualElement _, List<C3SettingsItem> others) in sections) others.Remove(item);
+                    items.Add(item);
+                    taken.Add(item);
+                    rows.Remove(item);
+                    rows.Insert(++at, item);
+                }
+            }
+            Gather("main-display", "resolution", "fullscreen", "image-brightness", "frame-rate", "adaptive-resolution");
+            Gather("main-quality", "graphics-preset");
+            foreach (C3SettingsItem item in graphics.Rows)
+                if (!taken.Contains(item)) advanced.Add(item);
+            C3MenuParts.Link(showAdvanced);
+            showAdvanced.clicked += () =>
+            {
+                advancedShown = !advancedShown;
+                Vector2 seen = scroll.scrollOffset;
+                Filter();
+                scroll.scrollOffset = seen;
+            };
+            var line = new C3Flex { name = "advanced-line", Direction = C3FlexDirection.Row, Align = C3FlexAlign.Center, Gap = C3Space.Block,
+                Padding = new C3Insets(C3Space.Inset, C3Space.Gap) };
+            line.Add(showAdvanced);
+            line.Add(advancedCount);
+            rows.Insert(rows.IndexOf(graphics.Rows.First(row => row.name == "adaptive-resolution-item")) + 1, line);
+        }
+
+        // How many settings the details hold.
+        private readonly Label advancedCount = C3MenuParts.Note("advanced-count");
+
+        // Three cards that say what each choice means, in place of a select.
+        private void AddQualityCards(Category graphics)
+        {
+            string[] names = { "@ui.settings.quality.name.low", "@ui.settings.quality.name.medium", "@ui.settings.quality.name.high" },
+                meanings = { "@ui.settings.quality.low", "@ui.settings.quality.medium", "@ui.settings.quality.high" };
+            var cards = new C3Flex { Direction = C3FlexDirection.Row, Align = C3FlexAlign.Stretch, Gap = C3Space.Gap };
+            var three = new List<C3Button>();
+            for (int index = 0; index < names.Length; index++)
+            {
+                var preset = (C3GraphicsPreset)index;
+                Label name = C3MenuParts.Note("quality-name-" + index), chosen = C3MenuParts.Note("quality-chosen-" + index),
+                    meaning = C3MenuParts.Note("quality-note-" + index);
+                C3UiText.Apply(name, names[index], text);
+                C3UiText.ApplyKey(chosen, "ui.settings.quality.chosen", "selected", text);
+                C3UiText.Apply(meaning, meanings[index], text);
+                C3Button card = C3MenuParts.Card(new C3Button(names[index]) { name = "quality-" + index }, name, chosen, meaning);
+                card.clicked += () =>
+                {
+                    draft.ApplyGraphicsPreset(preset, process.Settings.Enhancements);
+                    Changed();
+                };
+                three.Add(card);
+                cards.Add(card);
+            }
+            refreshEditors.Add(() =>
+            {
+                int now = (int)draft.GraphicsPresetAmong(process.Settings.Enhancements);
+                for (int index = 0; index < three.Count; index++) C3MenuParts.Light(three[index], index == now);
+            });
+            C3SettingsItem item = AddQuality(graphics, "graphics-preset", "@ui.settings.graphics_preset.title",
+                "@ui.settings.graphics_preset.description", cards);
+            // The section over it names it; the line over the cards shows only while none is lit.
+            item.Direction = C3FlexDirection.Column;
+            item.Align = C3FlexAlign.Stretch;
+            item.Gap = C3Space.Tight;
+            item.Padding = new C3Insets(C3Space.Gap);
+            item.Q("title-line").style.display = DisplayStyle.None;
+            VisualElement words = item.Q("text"), slot = item.Q("slot");
+            words.style.flexBasis = StyleKeyword.Auto;
+            words.style.flexGrow = 0;
+            slot.style.width = StyleKeyword.Auto;
+            cards.style.flexGrow = 1;
+        }
+
+        // Who the player is in rooms and online.
+        private void BuildProfile(Category general)
+        {
+            AddToggle(general, "streamer-mode", "@ui.settings.streamer_mode.title", "@ui.settings.streamer_mode.description",
+                () => draft.StreamerMode, value => draft.StreamerMode = value, process.Settings.Defaults.StreamerMode);
+            AddToggle(general, "discord-activity", "@ui.settings.discord_activity.title",
+                "@ui.settings.discord_activity.description", () => draft.DiscordActivity,
+                value => draft.DiscordActivity = value, process.Settings.Defaults.DiscordActivity);
 
             // What a room this player hosts does when a joiner lacks an addon.
             AddSelect(general, "addon-sharing", "@ui.settings.addon_sharing.title", "@ui.settings.addon_sharing.description",
@@ -794,7 +1026,7 @@ namespace C3UI.Screens.Settings
 
         private Category AddCategory(string id, string title)
         {
-            var button = new C3Button(title) { name = id + "-category", Size = C3ButtonSize.Medium };
+            C3Button button = C3MenuParts.Listed(new C3Button(title) { name = id + "-category" });
             int categoryIndex = categories.Count;
             button.clicked += () =>
             {
@@ -826,7 +1058,9 @@ namespace C3UI.Screens.Settings
             Action reset, Func<bool> isNonDefault)
         {
             var item = new C3SettingsItem(text, id, title, description, editor, () => { reset(); Changed(); }, isNonDefault);
+            item.InColumns();
             category.Rows.Add(item);
+            category.Section?.Add(item);
             rows.Add(item);
             return item;
         }
@@ -849,8 +1083,8 @@ namespace C3UI.Screens.Settings
         private C3SettingsItem AddToggle(Category category, string id, string title, string description,
             Func<bool> read, Action<bool> write, bool defaultValue, bool available)
         {
-            // The design's checkbox variant: the On/Off caption sits left of the box.
-            var toggle = new C3Checkbox { name = id + "-toggle", LabelPosition = C3LabelPosition.Left };
+            // The box stands in the editors' column, On or Off after it.
+            var toggle = new C3Checkbox { name = id + "-toggle", LabelPosition = C3LabelPosition.Right };
             toggle.RegisterValueChangedCallback(evt => { write(evt.newValue); Changed(); });
             refreshEditors.Add(() =>
             {
@@ -898,6 +1132,8 @@ namespace C3UI.Screens.Settings
                 slider.SetValueWithoutNotify(read());
                 value.text = $"{Mathf.RoundToInt(read() * 100)}%";
             });
+            slider.style.width = 312;
+            value.style.width = 56;
             editor.Add(slider);
             editor.Add(value);
             return AddRow(category, id, title, description, editor, () => write(defaultValue), () => read() != defaultValue);
@@ -907,6 +1143,7 @@ namespace C3UI.Screens.Settings
         {
             foreach (Action refresh in refreshEditors) refresh();
             save.SetEnabled(HasUnappliedChanges && !applying);
+            unsaved.style.visibility = HasUnappliedChanges ? Visibility.Visible : Visibility.Hidden;
             cancel.SetEnabled(!applying);
             rows.Query<C3SettingsItem>().ForEach(item => item.UpdateReset());
         }
@@ -923,7 +1160,8 @@ namespace C3UI.Screens.Settings
             bool showHotkeys = query.Length == 0 && categories[activeCategory].Button.name == "hotkeys-category";
             bool showLicenses = query.Length == 0 && categories[activeCategory].Button.name == "licenses-category";
             hotkeys.Shown = showHotkeys;
-            hotkeyActions.style.display = showHotkeys ? DisplayStyle.Flex : DisplayStyle.None;
+            resetHotkeys.style.display = showHotkeys ? DisplayStyle.Flex : DisplayStyle.None;
+            modal.Q("build-line").style.display = showHotkeys || besideMenu ? DisplayStyle.None : DisplayStyle.Flex;
             licenses.style.display = showLicenses ? DisplayStyle.Flex : DisplayStyle.None;
             scroll.style.display = showHotkeys || showLicenses ? DisplayStyle.None : DisplayStyle.Flex;
             if (!showHotkeys) hotkeys.CancelCapture();
@@ -937,21 +1175,27 @@ namespace C3UI.Screens.Settings
                 {
                     bool show = query.Length == 0 ? selected : (text.Translate(category.Title) + " " + row.SearchText)
                         .IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-                    show &= row.Available();
+                    show &= row.Available() && (query.Length == 0 ? advancedShown || !advanced.Contains(row) : !repeated.Contains(row));
                     row.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
                     if (show) visible++;
                 }
-                category.Button.Checked = selected;
+                C3MenuParts.Light(category.Button, selected);
                 matches += visible;
             }
-            for (int index = 0; index < sections.Count; index++)
-            {
-                var section = sections[index];
-                int end = index + 1 < sections.Count && sections[index + 1].Category == section.Category
-                    ? sections[index + 1].Start : section.Category.Rows.Count;
-                section.Header.style.display = section.Category.Rows.Skip(section.Start).Take(end - section.Start)
-                    .Any(row => row.style.display.value == DisplayStyle.Flex) ? DisplayStyle.Flex : DisplayStyle.None;
-            }
+            // A page that opens with a section needs no name of its own over it.
+            C3SettingsItem? first = query.Length > 0 ? null : categories[activeCategory].Rows.Find(row => row.style.display.value == DisplayStyle.Flex);
+            bool named = first == null || !sections.Any(each => each.Items.Contains(first));
+            pageHeading.style.display = named ? DisplayStyle.Flex : DisplayStyle.None;
+            VisualElement under = pageHeading.parent[pageHeading.parent.IndexOf(pageHeading) + 1];
+            if (under is C3Rule) under.style.display = pageHeading.style.display;
+            foreach ((VisualElement header, List<C3SettingsItem> items) in sections)
+                header.style.display = items.Any(row => row.style.display.value == DisplayStyle.Flex) ? DisplayStyle.Flex : DisplayStyle.None;
+            showAdvanced.parent.style.display = query.Length == 0 && categories[activeCategory].Button.name == "graphics-category"
+                ? DisplayStyle.Flex : DisplayStyle.None;
+            if (advancedShown) showAdvanced.SetCaptionKey("ui.settings.advanced.hide", "Hide the details");
+            advancedCount.text = text.Key("ui.settings.advanced.count", "%count% more settings").Replace("%count%", advanced.Count(row => row.Available()).ToString());
+            advancedCount.style.display = advancedShown ? DisplayStyle.None : DisplayStyle.Flex;
+            if (!advancedShown) showAdvanced.SetCaptionKey("ui.settings.advanced", "Details: shadows, water, textures and more");
             empty.style.display = matches == 0 && !showHotkeys && !showLicenses ? DisplayStyle.Flex : DisplayStyle.None;
             scroll.scrollOffset = Vector2.zero;
         }
@@ -1068,6 +1312,8 @@ namespace C3UI.Screens.Settings
             public string Title { get; }
             public C3Button Button { get; }
             public List<C3SettingsItem> Rows { get; } = new();
+            // The section the next rows go to.
+            public List<C3SettingsItem>? Section { get; set; }
         }
     }
 }

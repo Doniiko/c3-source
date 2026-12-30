@@ -95,10 +95,12 @@ namespace C3UI.Screens.Menu
                 if (section?.Button != customGame) CustomGameRequested?.Invoke();
             });
             multiplayer = Bind("multiplayer", () => MultiplayerRequested?.Invoke());
+            multiplayer.SetCaptionKey("menu.btn.multiplayer", "Multiplayer");
             loadGame = Bind("load-game", () =>
             {
                 if (section?.Button != loadGame) LoadGameRequested?.Invoke();
             });
+            loadGame.SetCaptionKey("ui.menu.saves", "Saves and Replays");
             settings = Bind("settings", () => SettingsRequested?.Invoke());
             addons = Bind("addons", () => AddonsRequested?.Invoke());
             achievements = Bind("achievements", () => AchievementsRequested?.Invoke());
@@ -119,8 +121,120 @@ namespace C3UI.Screens.Menu
             buttons.Add(abandon);
             buttons.Add(stopServer);
             buttons.Add(handover);
+            resume = new C3Button { name = "resume", Size = C3ButtonSize.Large };
+            resume.SetCaptionKey("ui.menu.resume", "Continue");
+            resume.clicked += () =>
+            {
+                if (lastMatch != null) ResumeRequested?.Invoke(lastMatch);
+            };
+            buttons.Add(resume);
+            Arrange();
             foreach (C3Button button in buttons) button.SetEnabled(IsInteractive(button));
         }
+
+        // The last match alone that can go on; none hides the button.
+        private readonly C3Button resume;
+        private string? lastMatch;
+        private readonly Label playerLine = C3MenuParts.Note("player-line", 17);
+        private readonly Label onlineLine = C3MenuParts.Note("online-line");
+        private readonly Label resumeMap = C3MenuParts.Note("resume-map");
+        private readonly Label resumeTime = C3MenuParts.Note("resume-time");
+
+        // What most players come for stands first, every button alike, Exit at
+        // the bottom.
+        private void Arrange()
+        {
+            C3Flex groups = this.Q<C3Flex>("groups"), actions = this.Q<C3Flex>("actions"), footer = this.Q<C3Flex>("footer");
+            actions.Gap = C3Space.Gap;
+            actions.Add(C3MenuParts.Entry(C3MenuParts.Wide(multiplayer), onlineLine));
+            foreach (C3Button button in new[] { customGame, loadGame, settings, addons, editor, achievements })
+                actions.Add(C3MenuParts.Wide(button));
+            actions.Insert(actions.IndexOf(customGame) + 1, C3MenuParts.Entry(C3MenuParts.Wide(resume), resumeMap, resumeTime));
+            groups.Insert(0, playerLine);
+            var own = new C3Flex { name = "section-actions", Gap = C3Space.Gap, Align = C3FlexAlign.Center };
+            own.style.display = DisplayStyle.None;
+            groups.Insert(0, own);
+            this.Q("maps").RemoveFromHierarchy();
+            this.Q("setup").RemoveFromHierarchy();
+            C3MenuParts.Wide(exit);
+            C3MenuParts.Column(this.Q<C3Flex>("menu"), groups, footer);
+            stack.style.width = 294;
+            sidebar.Attended += name =>
+            {
+                beside = name == null ? null : stack.Q<C3Button>(name);
+                foreach (C3Button button in new[] { settings, addons, achievements }) button.Checked = button == beside;
+                sidebar.WindowExit = section == null ? exit : null;
+                ShowColumn();
+            };
+            ShowPlayer(null);
+            ShowOnline(null);
+            ShowResume(null);
+
+            // The unfinished match stands in the middle of the picture, its way back first.
+            C3Flex content = this.Q<C3Flex>("rejoin-content"), body = this.Q<C3Flex>("rejoin-body");
+            content.Padding = new C3Insets(C3Space.Block);
+            this.Q<C3Flex>("rejoin-actions").RemoveFromHierarchy();
+            var back = new C3Flex { name = "rejoin-back", Gap = C3Space.Inset, Align = C3FlexAlign.Center, Padding = new C3Insets(C3Space.Gap, C3Space.None) };
+            foreach (C3Button button in new[] { rejoin, handover })
+            {
+                button.Size = C3ButtonSize.Large;
+                button.style.width = button.style.minWidth = button.style.maxWidth = 300;
+                button.style.height = button.style.minHeight = 51;
+                back.Add(button);
+            }
+            var leave = new C3Flex { name = "rejoin-leave", Direction = C3FlexDirection.Row, Justify = C3FlexJustify.SpaceBetween };
+            leave.Add(C3MenuParts.Link(abandon, paper: true));
+            leave.Add(C3MenuParts.Link(stopServer, paper: true));
+            body.Add(back);
+            body.Add(leave);
+            rejoinPaper.style.left = Length.Percent(50);
+            rejoinPaper.style.top = Length.Percent(50);
+            rejoinPaper.style.translate = new Translate(Length.Percent(-50), Length.Percent(-50));
+            rejoinPaper.style.transformOrigin = new TransformOrigin(Length.Percent(50), Length.Percent(50));
+            sidebar.Fitted += (scale, _) => rejoinPaper.style.marginLeft = -C3Sidebar.DesignWidth * scale / 2;
+        }
+
+        // The button whose window (the settings, say) stands beside the column.
+        private C3Button? beside;
+
+        // Alone the column holds everything; beside a section or a window the
+        // menu's main places; beside the bots game that game's own start.
+        private void ShowColumn()
+        {
+            bool alone = section == null && beside == null, starts = section?.Button == customGame;
+            DisplayStyle Shown(bool shown) => shown ? DisplayStyle.Flex : DisplayStyle.None;
+            // The screen beside it has an "actions" of its own.
+            stack.Q("section-actions").style.display = Shown(starts);
+            this.Q("multiplayer-entry").style.display = customGame.style.display = loadGame.style.display = Shown(!starts);
+            addons.style.display = Shown(alone || starts || beside == addons);
+            editor.style.display = Shown(alone);
+            achievements.style.display = Shown(alone || beside == achievements);
+            playerLine.style.display = Shown(alone && playerLine.text.Length > 0);
+            this.Q("resume-entry").style.display = Shown(alone && lastMatch != null);
+            exit.Caption = section == null && beside == null ? "Exit" : "@ui.multiplayer.back";
+            sidebar.Centered = alone;
+        }
+
+        // Whom the others see: the name the player goes by; empty hides the line.
+        public void ShowPlayer(string? player) => C3MenuParts.Say(playerLine, string.IsNullOrEmpty(player) ? null
+            : C3UiText.KeyOf(this, "ui.menu.playing_as", "Playing as %name%").Replace("%name%", player));
+
+        // How many players the coordinator has with it now; null while unknown.
+        public void ShowOnline(int? players) => C3MenuParts.Say(onlineLine, players is { } count
+            ? C3UiText.KeyOf(this, "ui.menu.online_now", "online now: %count%").Replace("%count%", count.ToString())
+            : null, players > 0 ? C3MenuParts.Good : C3MenuParts.Quiet);
+
+        // The match Continue opens: its file, what it is and when it was played.
+        public void ShowResume(string? path, string? what = null, string? when = null)
+        {
+            lastMatch = path;
+            this.Q("resume-entry").style.display = path == null || section != null || beside != null ? DisplayStyle.None : DisplayStyle.Flex;
+            resume.SetEnabled(!busy && path != null);
+            C3MenuParts.Say(resumeMap, what);
+            C3MenuParts.Say(resumeTime, when);
+        }
+
+        public event Action<string>? ResumeRequested;
 
         public event Action? CampaignRequested;
         public event Action? CustomGameRequested;
@@ -184,8 +298,6 @@ namespace C3UI.Screens.Menu
         {
             stoppable = shown;
             stopServer.style.display = shown ? DisplayStyle.Flex : DisplayStyle.None;
-            // A third Small button needs a wider paper than the authored 428px.
-            rejoinPaper.DesignSize = new Vector2(shown ? 540 : 428, rejoinPaper.DesignSize.y);
             stopServer.SetEnabled(!busy && shown);
             // A confirmation for a stop no longer offered would do nothing.
             if (!shown && confirmation != null && confirmation == stopConfirmation) CloseConfirmation();
@@ -215,9 +327,10 @@ namespace C3UI.Screens.Menu
             float authoredWidth = window.DesignSize.x;
             section = (screen, window, stack.Q<C3Button>(button));
             section.Value.Button.Checked = true;
-            exit.Caption = "@menu.btn.backtomainmenu";
             workspace.Add(screen);
-            sidebar.Centered = false;
+            this.Q("section-actions").Clear();
+            if (screen is C3UI.Screens.CustomGame.C3CustomGameScreen bots) bots.MoveActions(this.Q("section-actions"));
+            ShowColumn();
             sidebar.WindowWidth = authoredWidth;
         }
 
@@ -227,9 +340,9 @@ namespace C3UI.Screens.Menu
             if (section is not { } open || open.Screen != screen) return;
             section = null;
             open.Button.Checked = false;
-            exit.Caption = "Exit";
             screen.RemoveFromHierarchy();
-            sidebar.Centered = true;
+            this.Q("section-actions").Clear();
+            ShowColumn();
             sidebar.WindowWidth = null;
         }
 
@@ -249,6 +362,7 @@ namespace C3UI.Screens.Menu
             button == customGame ||
             button == multiplayer ||
             button == loadGame ||
+            button == resume && lastMatch != null ||
             button == editor ||
             button == settings || button == addons || button == achievements || button == exit ||
             button == rejoin && (rejoinable || retriable) || button == abandon && abandonable ||

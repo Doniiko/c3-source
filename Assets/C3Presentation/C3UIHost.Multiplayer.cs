@@ -42,7 +42,7 @@ namespace C3Presentation
         // again when it drops; null for a room joined by address.
         private IC3RoomConnector? roomNetwork;
 
-        private void OpenMultiplayer(string? message, string? details = null)
+        private void OpenMultiplayer(string? message, string? details = null, bool signIn = false)
         {
             if (session.Flow.Transitioning || controls == null || mainMenu == null) return;
             ReleaseRejoin();
@@ -57,12 +57,12 @@ namespace C3Presentation
             if (multiplayer?.Screen.parent != controls)
             {
                 ReleaseMultiplayer();
-                multiplayer = new C3MultiplayerMenu(process, session.Text, multiplayerMode, session.Rooms.Networks);
+                multiplayer = new C3MultiplayerMenu(process, session.Text, multiplayerMode, session.Rooms.Networks, signIn: signIn);
                 multiplayer.Screen.CreateRequested += OpenHostRoom;
                 multiplayer.Screen.JoinRequested += JoinListedRoom;
                 multiplayer.Screen.WatchRequested += WatchListedRoom;
                 multiplayer.Screen.JoinAddressRequested += OpenJoinRoom;
-                multiplayer.Screen.SettingsRequested += () => OpenSettings("general");
+                multiplayer.Screen.SettingsRequested += () => OpenSettings("home");
                 multiplayer.Screen.AddonsRequested += OpenAddons;
                 multiplayer.Screen.BackRequested += ShowMainMenu;
                 controls.Clear();

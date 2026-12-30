@@ -119,7 +119,23 @@ namespace C3UI.Screens.Lobby
             C3Input password = Input(form, "password", "@internet.pass", password: true,
                 maxLength: C3LobbyState.MaximumPasswordLength);
             password.Q<TextField>().textEdition.placeholder = text.Key("ui.multiplayer.password_optional", "optional");
+            Label note = C3MenuParts.Note("create-note");
+            C3UiText.ApplyKey(note, "ui.multiplayer.create.last", "The map and the rules are as in your last room. You can change them there.", text);
+            note.style.color = new Color(48 / 255f, 32 / 255f, 32 / 255f);
+            note.style.maxWidth = 420;
+            note.style.alignSelf = Align.Center;
+            form.Add(note);
             C3Button create = Confirm(form, "confirm-create", "@menu.btn.createroom");
+            // The way back beside it, as in every small dialog.
+            var actions = new C3Flex { Direction = C3FlexDirection.Row, Gap = C3Space.Panel, Align = C3FlexAlign.Center };
+            actions.style.alignSelf = Align.Center;
+            actions.style.marginTop = (float)C3Space.Inset;
+            var cancel = new C3Button("@btn.cancel") { name = "cancel-create", Size = C3ButtonSize.Medium };
+            cancel.clicked += CloseOverlay;
+            create.style.marginTop = 0;
+            actions.Add(cancel);
+            actions.Add(create);
+            form.Add(actions);
             create.SetEnabled(!string.IsNullOrWhiteSpace(game.value));
             game.RegisterValueChangedCallback(_ => create.SetEnabled(!string.IsNullOrWhiteSpace(game.value)));
             void Create()

@@ -87,6 +87,69 @@ namespace C3UI.Screens.Menu
         /// <summary>The 1920x1080 design's scale and the design size of the workspace's window.</summary>
         public event Action<float, Vector2>? Fitted;
 
+        // The button that leads away from a window shown beside the column, where
+        // the screen itself has nowhere to go back to.
+        public C3Button? WindowExit { get; set; }
+
+        /// <summary>The name of the button whose window stands beside the column, or null once it is closed.</summary>
+        public event Action<string?>? Attended;
+
+        /// <summary>
+        /// Shows a window beside the column of the screen under it, which stays
+        /// in use: its buttons close the window first. A screen without a
+        /// column, such as a match, keeps the window over all of it.
+        /// </summary>
+        public static void Show(C3Modal modal, C3ControlsRoot host, string button)
+        {
+            C3Sidebar? beside = host.Query<C3Sidebar>().ToList().Find(each => each.panel.worldBound.width > 0);
+            if (beside != null) beside.Attend(modal, button);
+            modal.Show(host);
+        }
+
+        private void Attend(C3Modal modal, string name)
+        {
+            // Where the screens' own windows stand (Fit).
+            void Place(float scale, Vector2 _)
+            {
+                modal.style.right = DesignWidth * scale;
+                modal.style.paddingLeft = (float)C3Space.Screen * scale;
+                modal.style.paddingRight = (float)C3Space.Panel * scale;
+            }
+            void Press(PointerDownEvent evt)
+            {
+                if (evt.button != 0) return;
+                VisualElement? at = evt.target as VisualElement;
+                while (at != null && at is not C3Button) at = at.parent;
+                if (at is not C3Button pressed || !pressed.enabledInHierarchy) return;
+                evt.StopImmediatePropagation();
+                if (pressed.name == name) return;
+                bool onlyCloses = pressed == WindowExit;
+                modal.RequestDismissal();
+                // Changes not saved yet: the window asks first and the press is over.
+                if (modal.parent != null || onlyCloses) return;
+                pressed.schedule.Execute(() =>
+                {
+                    using NavigationSubmitEvent submit = NavigationSubmitEvent.GetPooled();
+                    submit.target = pressed;
+                    pressed.SendEvent(submit);
+                });
+            }
+            void Leave(DetachFromPanelEvent _)
+            {
+                // A controls root can leave its panel and return with the same window.
+                if (modal.parent != null) return;
+                modal.UnregisterCallback<DetachFromPanelEvent>(Leave);
+                UnregisterCallback<PointerDownEvent>(Press, TrickleDown.TrickleDown);
+                Fitted -= Place;
+                Attended?.Invoke(null);
+            }
+            modal.RegisterCallback<DetachFromPanelEvent>(Leave);
+            RegisterCallback<PointerDownEvent>(Press, TrickleDown.TrickleDown);
+            Fitted += Place;
+            Attended?.Invoke(name);
+            Fit();
+        }
+
         private void Fit()
         {
             C3UiScale? uiScale = C3UiScale.Of(this);
