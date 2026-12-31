@@ -58,7 +58,7 @@ namespace C3UI.Screens.Menu
         public C3MainMenuScreen()
         {
             name = "main-menu";
-            PrimaryControl = "custom-game";
+            PrimaryControl = "multiplayer";
             AddToClassList("c3-main-menu");
             styleSheets.Add(Resources.Load<StyleSheet>("C3Menu")
                 ?? throw new InvalidOperationException("C3Menu.uss is missing."));
@@ -94,6 +94,8 @@ namespace C3UI.Screens.Menu
             {
                 if (section?.Button != customGame) CustomGameRequested?.Invoke();
             });
+            // Bots play in a room: the menu offers no game of their own.
+            customGame.style.display = DisplayStyle.None;
             multiplayer = Bind("multiplayer", () => MultiplayerRequested?.Invoke());
             multiplayer.SetCaptionKey("menu.btn.multiplayer", "Multiplayer");
             loadGame = Bind("load-game", () =>
@@ -205,7 +207,7 @@ namespace C3UI.Screens.Menu
             DisplayStyle Shown(bool shown) => shown ? DisplayStyle.Flex : DisplayStyle.None;
             // The screen beside it has an "actions" of its own.
             stack.Q("section-actions").style.display = Shown(starts);
-            this.Q("multiplayer-entry").style.display = customGame.style.display = loadGame.style.display = Shown(!starts);
+            this.Q("multiplayer-entry").style.display = loadGame.style.display = Shown(!starts);
             addons.style.display = Shown(alone || starts || beside == addons);
             editor.style.display = Shown(alone);
             achievements.style.display = Shown(alone || beside == achievements);
@@ -346,7 +348,7 @@ namespace C3UI.Screens.Menu
             sidebar.WindowWidth = null;
         }
 
-        public void FocusDefaultAction() => (customGame.canGrabFocus ? customGame : editor).Focus();
+        public void FocusDefaultAction() => (multiplayer.canGrabFocus ? multiplayer : editor).Focus();
 
         // Buttons without a handler stay visible but disabled until their feature lands.
         private C3Button Bind(string name, Action handler)
