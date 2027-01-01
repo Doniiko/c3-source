@@ -483,7 +483,27 @@ namespace C3Lobby
         private int Starts(C3LobbyMap map) => Math.Max(1, C3SpawnAssignment.Starts(PlayingTeams, map.StartPositions, map.MostStarts));
         private int Least(C3LobbyMap map) => Math.Max(1, C3SpawnAssignment.Least(PlayingTeams, map.StartPositions, map.MostStarts));
 
-        private int[] PlayingTeams => seats.Where(seat => seat.Plays).Select(seat => seat.Team).ToArray();
+        private int[] PlayingTeams => seats.Where((_, seat) => Leads(seat)).Select(seat => seat.Team).ToArray();
+
+        // The players of one colour play one country (C3LobbySnapshot.Lead).
+        private bool SharesArmies => Save == null && Rules.SharedArmy;
+        private int Lead(int seat) => C3LobbySnapshot.Lead(seats, seat, SharesArmies);
+        private bool Leads(int seat) => seats[seat].Plays && Lead(seat) == seat;
+
+        // An army has one nation and one team, those of the seat changed last.
+        private void SyncArmy(int source)
+        {
+            if (!SharesArmies || !seats[source].HasPlayer) return;
+            C3LobbySeat told = seats[source];
+            for (int seat = 0; seat < seats.Length; seat++)
+            {
+                C3LobbySeat other = seats[seat];
+                if (seat == source || !other.Plays || !other.HasPlayer || other.Color != told.Color ||
+                    other.Nation == told.Nation && other.Team == told.Team) continue;
+                seats[seat] = other.WithDetails(told.Nation, told.Team, other.Color);
+                Unready(other.Player);
+            }
+        }
 
         // What room browsers list.
         public C3LobbySummary Summary
@@ -995,6 +1015,7 @@ namespace C3Lobby
             if (seat.Nation == nation) return null;
             seats[player.Seat] = seat.WithNation(nation);
             Unready(id);
+            SyncArmy(player.Seat);
             Raise();
             return null;
         }
@@ -1037,8 +1058,15 @@ namespace C3Lobby
             if (!current.Plays) return C3LobbyRequestRejectReason.NotPlaying;
             if (Save != null) return C3LobbyRequestRejectReason.FixedBySave;
             if (current.Color == colour) return null;
-            if (C3LobbySnapshot.ColourTaken(seats, seat, colour)) return C3LobbyRequestRejectReason.ColourTaken;
+            if (C3LobbySnapshot.ColourTaken(seats, seat, colour, SharesArmies)) return C3LobbyRequestRejectReason.ColourTaken;
             seats[seat] = current.WithDetails(current.Nation, current.Team, colour);
+            // Who joins an army takes its nation and team.
+            for (int other = 0; SharesArmies && current.HasPlayer && other < seats.Length; other++)
+                if (other != seat && seats[other].Plays && seats[other].HasPlayer && seats[other].Color == colour)
+                {
+                    seats[seat] = current.WithDetails(seats[other].Nation, seats[other].Team, colour);
+                    break;
+                }
             if (current.HasPlayer) Unready(current.Player);
             Raise();
             return null;
@@ -1052,6 +1080,7 @@ namespace C3Lobby
         {
             seats[seat] = seats[seat].WithDetails(nation, team, color);
             if (seats[seat].HasPlayer) Unready(seats[seat].Player);
+            SyncArmy(seat);
             ClearReady();
             Raise();
         }
@@ -1087,6 +1116,7 @@ namespace C3Lobby
             if (seat.Team == team) return null;
             seats[player.Seat] = seat.WithDetails(seat.Nation, team, seat.Color);
             Unready(id);
+            SyncArmy(player.Seat);
             Raise();
             return null;
         }
@@ -1160,6 +1190,9 @@ namespace C3Lobby
             generated.GameName = Clip(gameName, MaximumGameNameLength, "Game");
             generated.Map = map;
             generated.Rules = rules;
+            // Each player has an army of its own again.
+            if (Rules.SharedArmy && !rules.SharedArmy)
+                for (int seat = 0; seat < generated.seats.Length; seat++) generated.TakeFreeColour(seat);
             if (!onlyAddons) generated.ClearReady();
             return Publish(generated, C3LobbyRequestRejectReason.OptionUnavailable);
         }
@@ -1177,7 +1210,7 @@ namespace C3Lobby
             {
                 int point = proposed[seat], team = seats[seat].Team;
                 if (point == -1) continue;
-                if (!seats[seat].Plays || point < 0 || point >= points || teamAt.TryGetValue(point, out int holder) &&
+                if (!Leads(seat) || point < 0 || point >= points || teamAt.TryGetValue(point, out int holder) &&
                     (team == 0 || holder != team))
                     return C3LobbyRequestRejectReason.InvalidAssignment;
                 teamAt[point] = team;
@@ -1205,7 +1238,7 @@ namespace C3Lobby
             List<int> teams = new();
             for (int seat = 0; seat < seats.Length; seat++)
             {
-                if (seats[seat].Plays) { playing.Add(seat); teams.Add(seats[seat].Team); }
+                if (Leads(seat)) { playing.Add(seat); teams.Add(seats[seat].Team); }
                 else assignments[seat] = -1;
             }
             string roster = string.Join(",", playing) + ":" + string.Join(",", teams);
@@ -1289,6 +1322,11 @@ namespace C3Lobby
             {
                 C3LobbySeat seat = seats[index];
                 if (!seat.Plays) continue;
+                if (Lead(index) is var lead && lead != index)
+                {
+                    slotOfSeat[index] = slotOfSeat[lead];
+                    continue;
+                }
                 IReadOnlyList<C3Nation> nations = Nations;
                 bool drawn = seat.Nation is not { } chosen || !nations.Contains(chosen);
                 countries.Add(new C3MatchCountry(countries.Count, drawn ? Map.NationPool.Draw(random, nations) : seat.Nation!.Value,
@@ -1297,7 +1335,7 @@ namespace C3Lobby
             }
 
             List<int> assigned = new();
-            for (int seat = 0; seat < seats.Length; seat++) if (seats[seat].Plays) assigned.Add(assignments[seat]);
+            for (int seat = 0; seat < seats.Length; seat++) if (Leads(seat)) assigned.Add(assignments[seat]);
             MapParameters parameters = Map.Parameters(Starts(Map));
             C3MatchRules rules = Presets.Drawn(Rules, random);
             int[] spawnPoints = C3SpawnAssignment.FillUnassigned(assigned, parameters.Players, random,

@@ -35,8 +35,8 @@ namespace C3World
             for (int index = 0; index < catalogs.NationUnits.Count; index++)
             {
                 C3NationUnit definition = catalogs.NationUnits.DefinitionAt(index);
-                if (from.Cannons == C3CannonRule.ExpensiveCannons && to.Cannons != from.Cannons && definition.Definition.Artillery)
-                    DividePrice(player, definition, catalogs.Rules.ExpensiveCannonsFactor);
+                if (from.Cannons != C3CannonRule.Default && to.Cannons != from.Cannons && definition.Definition.Artillery)
+                    DividePrice(player, definition, CannonFactor(from.Cannons, catalogs));
                 if (from.MarketDip == C3MarketDipRule.ExpensiveMercs && to.MarketDip != from.MarketDip &&
                     catalogs.Economy.Get(definition.Id).Mercenary)
                     DividePrice(player, definition, catalogs.Rules.ExpensiveMercenariesFactor);
@@ -95,14 +95,21 @@ namespace C3World
             lockCount = limit;
         }
 
+        private static readonly string[] NineteenthCentury = { "cen.2", "aca.37", "aca.38", "aca.39", "aca.40" };
+
         // "Disabled" locks the century over whatever the player has: one
         // researched, or still being researched, gives nothing while it holds
         // (LockCentury), and counts again once a continued match drops it.
         public static void ApplyStartingPolicy(C3PlayerEconomyState player, C3WorldCatalogs catalogs,
             C3CenturyPolicy policy)
         {
-            if (policy == C3CenturyPolicy.Default) return;
             C3ResearchCatalog catalog = catalogs.Research;
+            // The mod keeps its 19th century and what it added to the academy
+            // shut unless the match is played with them.
+            if (policy != C3CenturyPolicy.Nineteenth)
+                foreach (C3Research research in catalog.Definitions)
+                    if (Array.Exists(NineteenthCentury, research.Id.ToString().EndsWith)) player.DisableResearch(research.Id);
+            if (policy is C3CenturyPolicy.Default or C3CenturyPolicy.Nineteenth) return;
             foreach (var id in catalog.Centuries)
             {
                 if (!catalog.TryGet(id, out var research) || research.Effect is not C3ResearchEffect.Access)
@@ -198,17 +205,27 @@ namespace C3World
                 if (research.Effect is C3ResearchEffect.Balloon) player.DisableResearch(research.Id);
         }
 
+        // Mod 16 Players' milder rule, its gc_gameplay_expensivecannonshalfkoef.
+        private const int DearerCannonsFactor = 5;
+
+        private static int CannonFactor(C3CannonRule rule, C3WorldCatalogs catalogs) => rule switch
+        {
+            C3CannonRule.ExpensiveCannons => catalogs.Rules.ExpensiveCannonsFactor,
+            C3CannonRule.DearerCannons => DearerCannonsFactor,
+            _ => throw new ArgumentOutOfRangeException(nameof(rule))
+        };
+
         // The original's cannon rule; its no-cannons values are bans here.
         private static void ApplyCannonRule(C3PlayerEconomyState player, C3WorldCatalogs catalogs, C3CannonRule rule,
             bool prices)
         {
             if (rule == C3CannonRule.Default) return;
-            if (rule != C3CannonRule.ExpensiveCannons) throw new ArgumentOutOfRangeException(nameof(rule));
+            int factor = CannonFactor(rule, catalogs);
             if (!prices) return;
             for (int index = 0; index < catalogs.NationUnits.Count; index++)
             {
                 C3NationUnit definition = catalogs.NationUnits.DefinitionAt(index);
-                if (definition.Definition.Artillery) MultiplyPrice(player, definition, catalogs.Rules.ExpensiveCannonsFactor);
+                if (definition.Definition.Artillery) MultiplyPrice(player, definition, factor);
             }
         }
 

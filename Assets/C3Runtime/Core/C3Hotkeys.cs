@@ -248,6 +248,10 @@ namespace C3Runtime
             Add("squad:rank", "commands", "Rank", Key.J);
             Add("squad:column", "commands", "Column", Key.K);
             Add("squad:square", "commands", "Square", Key.L);
+            Add("squad:march", "commands", "Marching column", Key.None);
+            Add("squad:wedge", "commands", "Wedge", Key.None);
+            Add("squad:checkers", "commands", "Checkers", Key.None);
+            Add("squad:crescent", "commands", "Crescent", Key.None);
             foreach (C3BuildingHotkey building in buildings)
                 Add("build:" + building.Building, "construction", building.Building, building.Key, group: building.Group);
             Add("interface:minimap", "camera", "Minimap", Key.M, alt: true);

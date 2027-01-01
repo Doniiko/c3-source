@@ -1,0 +1,8 @@
+{
+  "id": "sixteen-players-rules",
+  "name": "Mod 16 Players rules",
+  "version": "1.0.0",
+  "dependencies": { "api": "^1", "workshop-3258435811": "*" },
+  "gameplay": {},
+  "assets": { "side": "client" }
+}

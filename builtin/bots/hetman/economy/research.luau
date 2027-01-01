@@ -97,6 +97,21 @@ local MINE_LEVEL = 2
 -- And no mine more than three times (its first upgrade is level 2): the
 -- rest of the gold is for the barracks and the academy.
 local MINE_MOST = 4
+-- A long match digs deeper: a fourth upgrade from the 25th minute and a
+-- fifth from the 30th, once the mine is full and safe and the army's own
+-- upgrades are paid.
+local MINE_LATE: { { minute: number, level: number } } = {
+   { minute = 30, level = 6 },
+   { minute = 25, level = 5 },
+}
+local function mine_most(): number
+   for _, one in MINE_LATE do
+      if world.minutes >= one.minute then
+         return one.level
+      end
+   end
+   return MINE_MOST
+end
 -- A gold mine's second upgrade pays for the army's; the third waits for them.
 local MINE_EARLY = 3
 -- How much more an academy's upgrade of the army counts than a barracks'.
@@ -358,6 +373,82 @@ end
 
 -- Starts what the budget pays of the offers of a pass, in order, one a
 -- building, and keeps the price of the first it cannot pay.
+-- The upgrades of the academy that make every shot better are paid with
+-- all that lies over: the best of them for what it costs the town, once
+-- the shooters are a body. What is nearly paid is not spent on hires.
+local ARMS_HEADS = 60
+-- The academy's axes double the wood of every peasant in the forest. The
+-- stables and the barracks after them wait for wood while food lies about,
+-- so the axes come with the first stable: after the cheap upgrades of the
+-- fields, which pay sooner, and before the dear ones.
+local AXES_HANDS = 12
+local AXES_TURN = 3200
+local ARMS_NEAR = 0.6
+local saving: ResearchOption?
+-- The order of the dear ones: rapid fire, then the powder paid in coal. The
+-- other upgrades of the shot wait for the first two, whose iron and gold
+-- they would take.
+local ARMS_TURN: { [string]: number } = {}
+for at, number in { 31, 15 } do
+   ARMS_TURN[tostring(number)] = at
+end
+local ARMS_FIRST = 2
+local function turn_of(option: ResearchOption): number
+   return ARMS_TURN[string.match(option.research or "", "aca%.(%d+)$") or ""] or math.huge
+end
+-- Whether the academy's other upgrades wait for one of the first in turn.
+local in_turn = false
+local function academy(offer: Offer): boolean
+   local host = world.by_id[offer.host]
+   local fact = host and world.fact(host)
+   return fact ~= nil and fact.ai_role == world.ROLE.academy
+end
+local function arm()
+   saving = nil
+   in_turn = false
+   if picture.intruding > 0 and #world.soldiers < 2 * ARMS_HEADS then
+      return
+   end
+   local best: Offer?, most, turn = nil, 0, math.huge
+   for _, offer in offers do
+      if offer.worth ~= FIGHT or busy[offer.host] or offer.heads < ARMS_HEADS then
+         continue
+      end
+      if not academy(offer) then
+         continue
+      end
+      local costs = offer.option.costs
+      local punch = offer.gain * math.max(1, market_value(costs)) / math.max(1, market.effort(costs))
+      local at = turn_of(offer.option)
+      if at < turn or at == turn and punch > most then
+         best, most, turn = offer, punch, at
+      end
+   end
+   in_turn = turn <= ARMS_FIRST
+   if best == nil then
+      return
+   end
+   local option = best.option
+   local gold = of(option.costs, Resource.Gold)
+   if
+      option.access == Enums.EconomyBlockReason.None
+      and plan.affords(option.costs)
+      and (plan.budget[Resource.Food] or 0) - of(option.costs, Resource.Food) >= FIGHT_FOOD / 2
+   then
+      plan.take(option.costs)
+      busy[best.host], started[best.host] = true, true
+      c3.command.research { host_id = best.host, research = option.research }
+      c3.report("research", { research = option.research or "", cost = best.cost })
+      return
+   end
+   if market.fund_arms(option.costs, option.research or "arms") >= ARMS_NEAR then
+      saving = option
+      busy[best.host] = true
+      research.gold = math.max(research.gold, gold)
+      plan.take(option.costs)
+   end
+end
+
 local function start(first: boolean)
    local slot = if first then 1 else 2
    waiting[slot] = nil
@@ -365,12 +456,19 @@ local function start(first: boolean)
       advance_gold, drill_gold = 0, 0
    else
       research.gold = advance_gold
+      arm()
    end
    for _, offer in offers do
       if
          offer.worth ~= MINE_INVESTMENT
          and offer.before_building == first
          and not busy[offer.host]
+         and not (
+            in_turn
+            and offer.worth == FIGHT
+            and turn_of(offer.option) > ARMS_FIRST
+            and academy(offer)
+         )
          and not ((offer.worth == MINE_LATER or offer.worth == QUARRY_LATER) and army_waits())
       then
          local iron = of(offer.option.costs, Enums.ResourceKind.Iron)
@@ -527,6 +625,9 @@ function research.think(first: boolean)
          plan.lack(kept.costs, 1, kept.research)
          plan.take(kept.costs)
       end
+      if not looking and saving then
+         plan.take(saving.costs)
+      end
       return
    end
    for kind, kept in research_fund do
@@ -616,6 +717,9 @@ function research.think(first: boolean)
    end
    contact = math.max(contact, opening.peace_minutes * 60 - world.seconds)
    local wood = workers.wood + workers.stone > 0
+   local axes = not opening.apart
+      and #world.peasants * workers.wood >= AXES_HANDS
+      and (world.count(world.ROLE.stable) > 0 or world.built(world.ROLE.barracks) >= 2)
    local shipyards = opening.apart and world.built(world.ROLE.port) >= 2
    local deep_mine_minute = levels.deep_mine_minute
    local invest_in_mines = deep_mine_minute ~= nil and world.minutes >= deep_mine_minute
@@ -679,7 +783,7 @@ function research.think(first: boolean)
                   -- What pays back after the war has begun is not bought
                   -- with the gold of the men who begin it.
                   if
-                     option.level > math.min(levels.mine_level, MINE_MOST)
+                     option.level > math.min(levels.mine_level, mine_most())
                      or build.gathering() and option.level > 1
                   then
                      continue
@@ -725,6 +829,10 @@ function research.think(first: boolean)
                   then
                      worth = MINE_LATER
                   end
+                  -- The late levels go only to a full mine out of danger.
+                  if option.level > MINE_MOST then
+                     wanted = invest ~= false
+                  end
                   if invest and option.running then
                      deepening = true
                   end
@@ -739,7 +847,9 @@ function research.think(first: boolean)
                   wanted = false
                elseif worth == WOOD then
                   wanted = wood
-                  if price(option.costs) > QUARRY_COST then
+                  if axes and option.effect == Effect.WoodEfficiencyPercent then
+                     worth = HARVEST
+                  elseif price(option.costs) > QUARRY_COST then
                      worth = QUARRY_LATER
                   end
                elseif worth == FIGHT then
@@ -872,7 +982,9 @@ function research.think(first: boolean)
                         or full_gold
                         or drill,
                      worth = worth,
-                     cost = price(option.costs),
+                     cost = if axes and option.effect == Effect.WoodEfficiencyPercent
+                        then AXES_TURN
+                        else price(option.costs),
                      heads = heads,
                      gain = (mine_return + strength * share) / math.max(1, value),
                   }

@@ -768,7 +768,7 @@ namespace C3MapGenerator
             {
                 if (Path.IsPathRooted(C3FileResolver.Normalise(file)))
                     return C3FileResolver.Inside(addons.Select(addon => addon.Directory).Append(gameRoot), file);
-                return C3FileResolver.Find(addons.Overlaid.Select(addon => addon.Directory), file) ??
+                return C3FileResolver.Find(addons.Generating.Select(addon => addon.Directory), file) ??
                     C3FileResolver.Resolve(gameRoot, file);
             }
 

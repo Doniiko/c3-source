@@ -785,7 +785,7 @@ namespace C3Lobby
                 foreach (C3RoomAddon addon in Addons)
                     if (addon.Version.Length == 0) return C3LobbyStartBlock.MissingAddon;
                 var teams = new List<int>();
-                foreach (C3LobbySeat seat in Seats) if (seat.Plays) teams.Add(seat.Team);
+                for (int seat = 0; seat < Seats.Count; seat++) if (Leads(seat)) teams.Add(Seats[seat].Team);
                 // A save's countries nobody takes are played by the AI.
                 if (Save == null && RosterBlock(teams) is var roster && roster != C3LobbyStartBlock.None) return roster;
                 if (Save == null && MapFailed) return C3LobbyStartBlock.MapFailed;
@@ -802,9 +802,26 @@ namespace C3Lobby
         // The colour after (forward) or before the seat's own that no other
         // playing seat has, wrapping around, as the original checks a doubled
         // colour. The seat's own when none is free.
-        public int NextColour(int seat, bool forward) => NextColour(Seats, seat, forward);
+        public int NextColour(int seat, bool forward) => NextColour(Seats, seat, forward, SharesArmies);
 
-        public bool ColourTaken(int seat, int colour) => ColourTaken(Seats, seat, colour);
+        public bool ColourTaken(int seat, int colour) => ColourTaken(Seats, seat, colour, SharesArmies);
+
+        // With Shared army on, the players of one colour command one country:
+        // the lowest of their seats leads it and is the match's country, start
+        // point and side; the others only join it. Bots share with nobody.
+        public bool SharesArmies => Save == null && Rules.SharedArmy;
+        public bool Leads(int seat) => Seats[seat].Plays && Lead(Seats, seat, SharesArmies) == seat;
+        public int Lead(int seat) => Lead(Seats, seat, SharesArmies);
+
+        internal static int Lead(IReadOnlyList<C3LobbySeat> seats, int seat, bool shared)
+        {
+            if (shared && Joins(seats[seat]))
+                for (int other = 0; other < seat; other++)
+                    if (Joins(seats[other]) && seats[other].Color == seats[seat].Color) return other;
+            return seat;
+        }
+
+        private static bool Joins(C3LobbySeat seat) => seat.Plays && seat.HasPlayer;
 
         // The same room with one seat changed: a client shows its own request
         // until the server's room state answers it. map and rules: the ones the
@@ -817,23 +834,24 @@ namespace C3Lobby
                 MissingBotTypes, SavePending, Options, Addons, MapFailed, AddonSharing, PreviewRevision);
         }
 
-        internal static int NextColour(IReadOnlyList<C3LobbySeat> seats, int seat, bool forward)
+        internal static int NextColour(IReadOnlyList<C3LobbySeat> seats, int seat, bool forward, bool shared = false)
         {
             int colour = seats[seat].Color;
             for (int step = 1; step < C3LobbyState.Colours; step++)
             {
                 int candidate = ((forward ? colour + step : colour - step) % C3LobbyState.Colours +
                     C3LobbyState.Colours) % C3LobbyState.Colours;
-                if (!ColourTaken(seats, seat, candidate)) return candidate;
+                if (!ColourTaken(seats, seat, candidate, shared)) return candidate;
             }
 
             return colour;
         }
 
-        internal static bool ColourTaken(IReadOnlyList<C3LobbySeat> seats, int seat, int colour)
+        internal static bool ColourTaken(IReadOnlyList<C3LobbySeat> seats, int seat, int colour, bool shared = false)
         {
             for (int other = 0; other < seats.Count; other++)
-                if (other != seat && seats[other].Plays && seats[other].Color == colour) return true;
+                if (other != seat && seats[other].Plays && seats[other].Color == colour &&
+                    !(shared && seats[other].HasPlayer && seats[seat].HasPlayer)) return true;
             return false;
         }
 

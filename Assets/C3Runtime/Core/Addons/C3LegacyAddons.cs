@@ -42,6 +42,8 @@ namespace C3Runtime
     {
         public const string IdPrefix = "workshop-";
         public const ulong SixteenPlayers = 3258435811;
+        // The addon that brings the mod's rules, units and texts to a match.
+        public const string SixteenPlayersRules = "sixteen-players-rules";
         // A folder no Workshop item names goes by its own name.
         public const string FolderPrefix = "original-";
         public static string Id(ulong item) => IdPrefix + item.ToString(CultureInfo.InvariantCulture);

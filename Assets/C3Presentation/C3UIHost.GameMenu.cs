@@ -268,8 +268,12 @@ namespace C3Presentation
                 if (clocks.TryGetSingleton(out C3ReplicaClock clock) &&
                     clock.LatestServerTick + clock.TicksPerSecond >= timed.TimeLimitEndTick)
                     message = session.Text.Key("ui.match.time_up", "Time is up. Victory: %rule%.").Replace("%rule%",
-                        session.Text.Translate(timed.Victory == C3VictoryRule.Territory
-                            ? "@ui.match.victory_condition.territory" : "@ui.match.victory_condition.score")) +
+                        session.Text.Translate(timed.Victory switch
+                        {
+                            C3VictoryRule.Territory => "@ui.match.victory_condition.territory",
+                            C3VictoryRule.Siege => "@ui.match.victory_condition.siege",
+                            _ => "@ui.match.victory_condition.score"
+                        })) +
                         "\n" + session.Text.Translate(message);
             }
             result = new C3ConfirmDialog(

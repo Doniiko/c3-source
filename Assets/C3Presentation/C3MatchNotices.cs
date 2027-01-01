@@ -729,7 +729,8 @@ namespace C3Presentation
         {
             if (player == C3Chat.ServerSender)
             {
-                sink.ServerChat(text);
+                // The server's own words come as their key.
+                sink.ServerChat(text.StartsWith("@ui.siege.", StringComparison.Ordinal) ? this.text.Translate(text) : text);
                 return;
             }
 

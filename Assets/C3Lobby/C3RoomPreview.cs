@@ -33,7 +33,7 @@ namespace C3Lobby
         public static MapParameters Parameters(C3LobbyMap map, int starts) => map.Parameters(Math.Max(starts, 1));
 
         public static MapParameters Parameters(C3LobbySnapshot room) => Parameters(room.Map, C3SpawnAssignment.Starts(
-            room.Seats.Where(seat => seat.Plays).Select(seat => seat.Team).ToArray(), room.Map.StartPositions, room.Map.MostStarts));
+            room.Seats.Where((_, seat) => room.Leads(seat)).Select(seat => seat.Team).ToArray(), room.Map.StartPositions, room.Map.MostStarts));
 
         public static byte[] Encode(GeneratedMap map, uint revision = 0)
         {

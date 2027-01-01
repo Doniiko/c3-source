@@ -74,6 +74,7 @@ local DEAR_WOOD = 8000
 -- the stock over which the market sells food for gold, so the step's
 -- price is bought before the mercenaries' gold.
 local SPARE_BANK = 4000
+local RICH_BANK = 40000
 -- The prices kept at once for roles that cannot be placed yet.
 local KEPT = 2
 -- The mines over the plan's: from this minute, and no more of a kind
@@ -1210,7 +1211,11 @@ function build.think(another_depot: boolean?)
       milled, milled_at = #mills, world.seconds
    end
    local no_mill_site = #world.unfinished(ROLE.mill) == 0
-   local mature = levels.late_share > 0 and build.mature_economy()
+   local stock = world.stock
+   -- A bank this full is an army not raised, whatever the level.
+   local banked = levels.market ~= "emergency"
+      and math.min(stock[Resource.Gold] or 0, stock[Resource.Food] or 0) >= RICH_BANK
+   local mature = banked or levels.late_share > 0 and build.mature_economy()
    local another_mill = #mills > 0
       and #mills < levels.mills
       and (mature or #mills < MILL_LIMIT or (workers.short_sites[Resource.Food] or 0) > 0)

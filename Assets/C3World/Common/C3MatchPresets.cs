@@ -580,7 +580,15 @@ namespace C3World
         public ulong TimeLimitEndTick(C3MatchRules rules, ushort simulationTicksPerSecond) =>
             rules.Victory == C3VictoryRule.Elimination
                 ? 0UL
-                : (ulong)TimeLimits[rules.TimeLimit].Minutes * 60UL * simulationTicksPerSecond;
+                : (ulong)TimeLimits[rules.TimeLimit].Minutes * 60UL * simulationTicksPerSecond +
+                    // A siege lasts its time after the peace.
+                    (rules.Victory == C3VictoryRule.Siege
+                        ? SiegeStartTick(PeaceEndTick(rules, simulationTicksPerSecond), simulationTicksPerSecond) : 0UL);
+
+        // A siege begins when the peace ends; without a peace the defenders
+        // get ten minutes to build their church.
+        public static ulong SiegeStartTick(ulong peaceEndTick, ushort simulationTicksPerSecond) =>
+            peaceEndTick != 0 ? peaceEndTick : 600UL * simulationTicksPerSecond;
 
         // The speed preset closest to a speed, for the speed keys and Settings.
         public int NearestSpeed(float speed)

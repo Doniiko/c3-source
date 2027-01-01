@@ -219,7 +219,7 @@ namespace C3World
     {
         // Multiplayer wire protocol version shared by lobby, match and
         // spectator handshakes; bump only on incompatible wire changes.
-        public const int Version = 5;
+        public const int Version = 6;
         public const byte Magic = 0xC3;
         public const int HeaderSize = 2;
         public const int MaximumPacketBytes = C3NetworkLimits.MaximumMessageBytes;

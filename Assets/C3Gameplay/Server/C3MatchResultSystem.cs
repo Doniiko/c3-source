@@ -145,7 +145,9 @@ namespace C3Gameplay
                 EntityManager.SetComponentData(entity, state);
             }
 
-            if (!decided && rule.TimeLimitEndTick > 0 && clock.Tick >= rule.TimeLimitEndTick)
+            if (!decided && rule.Victory == C3VictoryRule.Siege)
+                changed |= CheckSiege(entities, clock, rule.TimeLimitEndTick);
+            else if (!decided && rule.TimeLimitEndTick > 0 && clock.Tick >= rule.TimeLimitEndTick)
             {
                 DecideAtLimit(entities, rule.Victory, clock.Tick);
                 changed = true;
@@ -269,6 +271,89 @@ namespace C3Gameplay
                 state.OutTickPlusOne = tick + 1;
                 EntityManager.SetComponentData(entity, state);
             }
+        }
+
+        // The siege's church, once the peace is over. It is the defenders'
+        // first, so a continued match finds it again: had it fallen, the
+        // match would be over.
+        private Entity besieged;
+
+        // The church the siege is for, told when the peace ends.
+        public event Action<Entity>? SiegeBegan;
+
+        // The defenders are the lowest team; everyone else attacks. Without a
+        // finished church at the peace's end, or with it lost, the attackers
+        // win; the defenders do when it still stands at the time limit.
+        private bool CheckSiege(NativeArray<Entity> entities, C3SimulationClock clock, ulong end)
+        {
+            ulong tick = clock.Tick;
+            if (tick < C3MatchPresets.SiegeStartTick(SystemAPI.GetSingleton<C3PeacePeriod>().EndTick, clock.TicksPerSecond)) return false;
+            int defenders = int.MaxValue;
+            foreach (Entity entity in entities)
+                if (BlueprintTeam(entity) is > 0 and var team) defenders = Math.Min(defenders, team);
+            // Without teams nobody defends: the match goes on to the last one.
+            if (defenders == int.MaxValue) return false;
+            if (besieged == Entity.Null)
+            {
+                besieged = FirstChurch(entities, defenders);
+                UnityEngine.Debug.Log(besieged == Entity.Null ? "C3 siege: no church to defend."
+                    : $"C3 siege: church {EntityManager.GetComponentData<WorldEntityIdentity>(besieged).Id.Value} of slot " +
+                      $"{EntityManager.GetComponentData<WorldEntityOwner>(besieged).SlotId.Value}, tick {tick}.");
+                if (besieged != Entity.Null) SiegeBegan?.Invoke(besieged);
+            }
+            // The editor hides what it deletes rather than kill it.
+            bool stands = besieged != Entity.Null && EntityManager.Exists(besieged) && !EntityManager.HasComponent<Disabled>(besieged) &&
+                EntityManager.GetComponentData<C3LifeState>(besieged).IsAlive &&
+                IsTeams(entities, EntityManager.GetComponentData<WorldEntityOwner>(besieged).SlotId.Value, defenders);
+            if (stands && tick < end) return false;
+            decided = true;
+            foreach (Entity entity in entities)
+            {
+                C3PlayerMatchState state = EntityManager.GetComponentData<C3PlayerMatchState>(entity);
+                if (BlueprintTeam(entity) == defenders == stands) state.Result = C3PlayerResult.Victorious;
+                else if (state.Result == C3PlayerResult.Playing)
+                {
+                    state.Result = C3PlayerResult.Defeated;
+                    state.OutTickPlusOne = tick + 1;
+                }
+                EntityManager.SetComponentData(entity, state);
+            }
+            return true;
+        }
+
+        private int BlueprintTeam(Entity player) => EntityManager.HasComponent<C3ResourceTransferTeam>(player)
+            ? EntityManager.GetComponentData<C3ResourceTransferTeam>(player).Team : 0;
+
+        private bool IsTeams(NativeArray<Entity> entities, uint slot, int team)
+        {
+            foreach (Entity entity in entities)
+                if (EntityManager.GetComponentData<C3PlayerResourceLedger>(entity).PlayerSlot == slot)
+                    return BlueprintTeam(entity) == team;
+            return false;
+        }
+
+        // The original names every country's church <country>tem.
+        private Entity FirstChurch(NativeArray<Entity> entities, int team)
+        {
+            C3WorldCatalogs catalogs = C3WorldCatalogAccess.Get(EntityManager);
+            Entity first = Entity.Null;
+            ulong lowest = ulong.MaxValue;
+            using NativeArray<Entity> all = objects.ToEntityArray(Allocator.Temp);
+            foreach (Entity entity in all)
+            {
+                C3NationUnit definition = catalogs.NationUnits.DefinitionAt(
+                    EntityManager.GetComponentData<C3NationUnitIndex>(entity).BlobArrayIndex - 1);
+                if (!definition.Definition.Building || !definition.Id.ObjectSid.ToString().EndsWith("tem", StringComparison.OrdinalIgnoreCase) ||
+                    !EntityManager.GetComponentData<C3LifeState>(entity).IsAlive ||
+                    !EntityManager.HasComponent<C3ConstructionSite>(entity) ||
+                    EntityManager.GetComponentData<C3ConstructionSite>(entity).Status != C3ConstructionStatus.Complete ||
+                    !IsTeams(entities, EntityManager.GetComponentData<WorldEntityOwner>(entity).SlotId.Value, team)) continue;
+                ulong id = EntityManager.GetComponentData<WorldEntityIdentity>(entity).Id.Value;
+                if (id >= lowest) continue;
+                lowest = id;
+                first = entity;
+            }
+            return first;
         }
 
         // Ends the match for a scripted mission win or defeat.

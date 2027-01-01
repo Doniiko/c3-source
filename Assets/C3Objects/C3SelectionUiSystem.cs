@@ -2024,7 +2024,16 @@ namespace C3Objects
                 if (kind >= looks.FormationButtons.Count) break;
                 C3FormationButtonsView buttons = looks.FormationButtons[kind];
                 C3FormationButtonView button = cavalry ? buttons.Horse : buttons.Foot;
-                int row = button.Row;
+                int row = button.Row, column = 6;
+                // A mod's kinds past the original's three stand left of them, clear
+                // of the formation's size between. A narrow panel shows a new
+                // squad's troops there.
+                if (row > 2)
+                {
+                    if (squad.SquadId == 0 && Screen.width < 1152) break;
+                    column = 5 - (row - 3) / 2;
+                    row = (row - 3) % 2 * 2;
+                }
                 string title = Text.Key(button.Title, button.Title);
                 string hint = hasDrummer ? title : Text.Key("control.btn.createsquad.requiredrummer", "A drummer is required.");
                 int fitting = -1;
@@ -2033,7 +2042,7 @@ namespace C3Objects
                         if (catalogs.Formations.TryGet(masks[k], out var mask) && mask.UnitCount <= available) fitting = k;
                 if (squad.SquadId != 0 && fitting < 0)
                     hint = Text.Key("control.btn.createsquad.requiremoreunits", "More units are required.");
-                commands[row * columns + 6] = new UnitControlCommandState(Process.Hotkeys,
+                commands[row * columns + column] = new UnitControlCommandState(Process.Hotkeys,
                     squad.SquadId == 0 ? "formation-shape:" + kind : "formation:" + (fitting < 0 ? 0 : masks[fitting]),
                     title, button.Icon, hint,
                     enabled: !mixed && hasDrummer && (squad.SquadId == 0 || fitting >= 0),

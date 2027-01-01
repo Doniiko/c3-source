@@ -297,7 +297,7 @@ end
 -- on one, no guard is kept at the town. The posts at the mines stay, the
 -- soldiers an ally's order took are his, and the newly made gather at home
 -- and follow in blocks.
-local OUT: { [string]: boolean } = { op = true, finish = true, siege = true, breach = true }
+local OUT: { [string]: boolean } = { op = true, finish = true, siege = true, breach = true, wave = true }
 -- A raid under this share of all the soldiers turns no attack round.
 local OUT_THREAT = 0.12
 -- And one under this share is no alarm: a few stragglers by the town kept
@@ -2419,6 +2419,25 @@ local function countering(main: Force, mass: number): boolean
    return world.seconds - countering_at <= COUNTER_SECONDS and at_home < main.strength * COUNTER_KEPT
 end
 
+-- An army out on its attack is not called home by a party the town's own can
+-- meet. In its fight it is not called at all: it turned its back on the
+-- enemy, lost a third on the way and came too late.
+local AWAY = 75
+local COMMITTED_THREAT = 0.6
+local function committed(main: Force, mass: number): boolean
+   if
+      world.economy.peace
+      or sheltered
+      or main.count == 0
+      or main.state == "retreat"
+      or not offensive(main.goal)
+      or world.distance(main.center, world.home) <= AWAY
+   then
+      return false
+   end
+   return main.state == "engage" or math.max(mass, picture.intruding) < main.strength * COMMITTED_THREAT
+end
+
 local function goals(guard: Force, main: Force)
    local pressed = shelter(main)
    local intruder: picture.Group? = picture.groups[1]
@@ -2485,7 +2504,8 @@ local function goals(guard: Force, main: Force)
       main.rally = gate or walls.behind(pressed or field_point(nil), INSIDE_WALL) or main.rally
    end
 
-   local counter = inside == nil and countering(main, if mass then mass.strength else 0)
+   local coming = if mass then mass.strength else 0
+   local counter = committed(main, coming) or inside == nil and countering(main, coming)
    if counter then
       forces.defence = nil
    elseif intruder or mass then

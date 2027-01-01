@@ -30,7 +30,7 @@ namespace C3UI.Screens.Menu
             new[] { "peace-time", "resources", "starting-units", "cannons", "century", "balloon", "mortars", "fleet",
                 "paid-walls", "unreachable-construction", "squads-in-ships", "patrol", "capture", "capture-outcome",
                 "time-of-day", "day-cycle", "weather", "weather-strength" },
-            new[] { "market-dip", "resource-transfers", "treaties", "shortages", "limit", "victory", "time-limit", "defeat", "game-speed",
+            new[] { "market-dip", "resource-transfers", "shared-army", "treaties", "shortages", "limit", "victory", "time-limit", "defeat", "game-speed",
                 "adjustable-speed", "auto-speed", "auto-speed-floor", "pauses", "start-paused", "cheats", "helpers", "hide-names", "hide-scores", "spectator-view" }
         };
 

@@ -267,7 +267,11 @@ namespace C3Lobby
             AddSelect(options, presets, "cannons");
             options.Add(Preset(presets.PeaceTimes, "@randommap.settings.peacetime", generated));
             options.Add(Rule("century", "@randommap.settings.century18", generated,
-                Ids("@randommap.settings.century18", "default", "no", "with")));
+                Ids("@randommap.settings.century18", "default", "no", "with")
+                    // Only Mod 16 Players' rules bring a 19th century.
+                    .Concat(presets.Selects.Any(select => select.Values.Any(value => value.Id == "dearer-cannons"))
+                        ? new (int, string, string?)[] { ((int)C3CenturyPolicy.Nineteenth, "@ui.match.century19", null) }
+                        : Array.Empty<(int, string, string?)>()).ToArray()));
             options.Add(Rule("capture", "@randommap.settings.capture", generated, Ids("@randommap.settings.capture",
                 "default", "nopeasants", "nocenterspeasants", "onlyartillery")));
             options.Add(Rule("capture-outcome", "@ui.match.capture_outcome", generated,
@@ -296,6 +300,10 @@ namespace C3Lobby
                 ((int)C3ResourceTransferRule.Disabled, "@randommap.settings.sendresources.disabled", null),
                 ((int)C3ResourceTransferRule.Allies, "@randommap.settings.sendresources.allies", null),
                 ((int)C3ResourceTransferRule.Everyone, "@randommap.settings.sendresources.everyone", null)));
+            if (room)
+                options.Add(Rule("shared-army", "@ui.match.shared_army", generated,
+                    ((int)C3SharedArmyRule.Off, "@ui.match.shared_army.off", null),
+                    ((int)C3SharedArmyRule.On, "@ui.match.shared_army.on", null)));
             options.Add(Rule("treaties", "@ui.match.treaties", generated,
                 ((int)C3TreatiesRule.Off, "@ui.match.treaties.off", null),
                 ((int)C3TreatiesRule.On, "@ui.match.treaties.on", null)));
@@ -331,7 +339,8 @@ namespace C3Lobby
             options.Add(Rule("victory", "@ui.match.victory_condition", generated,
                 ((int)C3VictoryRule.Elimination, "@ui.match.victory_condition.elimination", null),
                 ((int)C3VictoryRule.Territory, "@ui.match.victory_condition.territory", null),
-                ((int)C3VictoryRule.Score, "@ui.match.victory_condition.score", null)));
+                ((int)C3VictoryRule.Score, "@ui.match.victory_condition.score", null),
+                ((int)C3VictoryRule.Siege, "@ui.match.victory_condition.siege", null)));
             options.Add(Preset(presets.TimeLimits, "@ui.match.time_limit", generated));
             options.Add(Rule("defeat", "@ui.match.defeat_condition", generated,
                 ((int)C3DefeatRule.Buildings, "@ui.match.defeat_condition.buildings", null),

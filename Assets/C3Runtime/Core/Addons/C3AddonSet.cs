@@ -28,7 +28,12 @@ namespace C3Runtime
             this.addons = addons.Where(addon => !addon.Manifest.Core).ToArray();
             Packages = Array.FindAll(this.addons, addon => addon.Legacy == null);
             Items = Array.FindAll(this.addons, addon => addon.Legacy != null);
-            Overlaid = this.addons.Where(addon => addon.Overlays).Reverse().ToArray();
+            Generating = this.addons.Where(addon => addon.Overlays).Reverse().ToArray();
+            // Mod 16 Players lies over the game only with its rules turned on;
+            // its generator files never do, its maps are read by address.
+            bool rules = this.addons.Any(addon => addon.Id == C3LegacyAddons.SixteenPlayersRules);
+            Overlaid = this.addons.Where(addon => addon.Overlays || rules && addon.Legacy?.Item == C3LegacyAddons.SixteenPlayers)
+                .Reverse().ToArray();
             Key = string.Join("\n", this.addons.Select(addon =>
                 addon.Id + " " + addon.Manifest.Version + " " + Path.GetFullPath(addon.Directory)));
         }
@@ -122,6 +127,9 @@ namespace C3Runtime
 
         // The items whose data folders lie over the game's, the one loaded last first.
         public IReadOnlyList<C3Addon> Overlaid { get; }
+
+        // Those of them whose map generator files win over the game's too.
+        public IReadOnlyList<C3Addon> Generating { get; }
 
         public C3Addon? Find(string id) => Array.Find(addons, addon => addon.Id == id);
     }

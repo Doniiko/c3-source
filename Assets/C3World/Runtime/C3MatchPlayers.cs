@@ -140,6 +140,7 @@ namespace C3World
             transport.Handle(C3Packets.MatchLoaded, OnMatchLoaded);
             transport.Handle(C3Packets.MatchLoading, OnMatchLoading);
             results.ResultsChanged += OnResultsChanged;
+            results.SiegeBegan += OnSiegeBegan;
             facts = session.World.GetExistingSystemManaged<C3AchievementFactSystem>();
             if (facts != null) facts.Reported += SendFact;
             treaties = session.World.GetExistingSystemManaged<C3TreatySystem>();
@@ -1136,6 +1137,7 @@ namespace C3World
             transport.Unhandle(C3Packets.MatchLoaded, OnMatchLoaded);
             transport.Unhandle(C3Packets.MatchLoading, OnMatchLoading);
             results.ResultsChanged -= OnResultsChanged;
+            results.SiegeBegan -= OnSiegeBegan;
             if (facts != null) facts.Reported -= SendFact;
             if (treaties != null)
             {
@@ -1320,6 +1322,23 @@ namespace C3World
         private byte[] ResultsPacket() =>
             C3MatchResultsCodec.Packet(new C3MatchResultsMessage(results.Results));
 
+        // Everyone hears of the siege and sees its church marked on the map,
+        // as its defender's ping.
+        private void OnSiegeBegan(Entity church)
+        {
+            SendChat(C3Chat.ServerSender, "@ui.siege.began", alliesOnly: false);
+            EntityManager entities = session.World.EntityManager;
+            PlayerSlotId owner = entities.GetComponentData<WorldEntityOwner>(church).SlotId;
+            var at = entities.GetComponentData<Unity.Transforms.LocalTransform>(church).Position;
+            for (int player = 0; player < roster.Players.Count; player++)
+            {
+                if (!roster.Players[player].Controls.Contains(owner)) continue;
+                SendToJoined(C3PingCodec.Packet(new C3Ping(player,
+                    new C3PingSend(C3PingKind.Point, new Unity.Mathematics.float2(at.x, at.z)))));
+                return;
+            }
+        }
+
         private void OnResultsChanged()
         {
             EntityManager entities = session.World.EntityManager;
@@ -1441,7 +1460,11 @@ namespace C3World
     // that the hello and the join name first, before anything else is read.
     public static class C3JoinCheck
     {
-        public static bool Refuses(int protocol, int ownProtocol, bool strict) => strict && protocol != ownProtocol;
+        // Every build refuses, not a strict one alone: a room of another
+        // protocol would leave the joiner waiting without a word. Zero is a
+        // protocol nobody named, which only a strict build refuses.
+        public static bool Refuses(int protocol, int ownProtocol, bool strict) =>
+            protocol != ownProtocol && (strict || protocol != 0);
     }
 
     // The client end of the join handshake, one per client session. It joins

@@ -50,6 +50,7 @@ namespace C3UI.Screens.CustomGame
             ("capture-outcome", "rule-fields-left", null, null),
             ("market-dip", "rule-fields-right", "@ui.custom_game.economy", "@ui.custom_game.market_diplomacy"),
             ("resource-transfers", "rule-fields-right", null, null),
+            ("shared-army", "rule-fields-right", null, null),
             ("treaties", "rule-fields-right", null, null),
             ("shortages", "rule-fields-right", null, null),
             ("limit", "rule-fields-right", null, null),
@@ -304,7 +305,7 @@ namespace C3UI.Screens.CustomGame
                     fieldLabels[row.Key] = fieldLabel;
                     // A rule whose label alone does not say what it does
                     // explains itself in its label's .hint text.
-                    if (row.Key is "spectator-view" or "spectators" or "spectator-delay" or "squads-in-ships" or "helpers" or "unreachable-construction" or "auto-speed" or "auto-speed-floor")
+                    if (row.Key is "spectator-view" or "spectators" or "spectator-delay" or "squads-in-ships" or "helpers" or "unreachable-construction" or "auto-speed" or "auto-speed-floor" or "shared-army")
                     {
                         string label = options.Find(row.Key)!.Label;
                         buttonTooltip.Bind(control.labelElement, () => new C3TooltipContent(

@@ -8,7 +8,8 @@ using System.Globalization;
 namespace C3World
 {
     // The enums keep the original's ids.
-    public enum C3CenturyPolicy : byte { Default, Disabled, Completed }
+    // Nineteenth opens Mod 16 Players' 19th century, shut without it.
+    public enum C3CenturyPolicy : byte { Default, Disabled, Completed, Nineteenth }
 
     public enum C3CaptureRule : byte { Default, NoPeasants, NoCentersPeasants, OnlyArtillery }
     // What a capture destroys, the same for every player: the
@@ -31,7 +32,7 @@ namespace C3World
     // The original's values that only ban objects or research are content
     // rules here (C3MatchContentRules); the rest keep the original's ids.
     public enum C3BalloonRule : byte { Default, With = 2 }
-    public enum C3CannonRule : byte { Default, ExpensiveCannons = 2 }
+    public enum C3CannonRule : byte { Default, ExpensiveCannons = 2, DearerCannons = 3 }
     public enum C3MortarRule : byte { Default, Stronger, Weaker }
     public enum C3MarketDipRule : byte { Default, ExpensiveMercs = 4 }
     // The bounds of a match's speed factor, simulated seconds per real
@@ -70,9 +71,14 @@ namespace C3World
     // Pause at game start: the match starts paused once the start hold
     // ends, and a player resumes it.
     public enum C3StartPausedRule : byte { Off, On }
+    // Shared army: players of a room who take one colour command one country
+    // together, its units, buildings and resources.
+    public enum C3SharedArmyRule : byte { Off, On }
     // The victory conditions: elimination alone, or
     // at the time limit the best team by territory or by score.
-    public enum C3VictoryRule : byte { Elimination, Territory, Score }
+    // Siege is Mod 16 Players' siege of the cathedral: the lowest team's
+    // first church must stand from the peace's end to the time limit.
+    public enum C3VictoryRule : byte { Elimination, Territory, Score, Siege }
     // What a player must lose to be defeated: the original's buildings, or
     // every unit (C3EliminationRule.AnyUnitKeepsAlive).
     public enum C3DefeatRule : byte { Buildings, Units }
@@ -235,6 +241,7 @@ namespace C3World
             internal C3PauseRule Pauses;
             internal C3AdjustableSpeedRule AdjustableSpeed;
             internal C3StartPausedRule StartPaused;
+            internal C3SharedArmyRule SharedArmy;
             internal C3CaptureOutcomeRule CaptureOutcome;
             internal C3PaidWallsRule PaidWalls;
             internal C3UnreachableConstructionRule UnreachableConstruction;
@@ -389,6 +396,8 @@ namespace C3World
         };
         public C3StartPausedRule StartPausedRule => values.StartPaused;
         public bool StartPaused => StartPausedRule == C3StartPausedRule.On;
+        public C3SharedArmyRule SharedArmyRule => values.SharedArmy;
+        public bool SharedArmy => SharedArmyRule == C3SharedArmyRule.On;
         public C3VictoryRule Victory => values.Victory;
         public string TimeLimit => values.TimeLimit.ToString();
         public C3DefeatRule Defeat => values.Defeat;
@@ -449,7 +458,8 @@ namespace C3World
                 (ref Values rules, object value) => rules.Century = (C3CenturyPolicy)value,
                 (C3CenturyPolicy.Default, "default"),
                 (C3CenturyPolicy.Disabled, "disabled"),
-                (C3CenturyPolicy.Completed, "completed")),
+                (C3CenturyPolicy.Completed, "completed"),
+                (C3CenturyPolicy.Nineteenth, "nineteenth")),
             Preset("peace-time", false, rules => rules.PeaceTime, (ref Values rules, string id) => rules.PeaceTime = id),
             Preset("starting-units", false, rules => rules.StartingUnits,
                 (ref Values rules, string id) => rules.StartingUnits = id),
@@ -471,7 +481,8 @@ namespace C3World
             new("cannons", true, C3CannonRule.Default, rules => rules.Cannons,
                 (ref Values rules, object value) => rules.Cannons = (C3CannonRule)value,
                 (C3CannonRule.Default, "default"),
-                (C3CannonRule.ExpensiveCannons, "expensive-cannons")),
+                (C3CannonRule.ExpensiveCannons, "expensive-cannons"),
+                (C3CannonRule.DearerCannons, "dearer-cannons")),
             new("market-dip", true, C3MarketDipRule.Default, rules => rules.MarketDip,
                 (ref Values rules, object value) => rules.MarketDip = (C3MarketDipRule)value,
                 (C3MarketDipRule.Default, "default"),
@@ -547,6 +558,10 @@ namespace C3World
                 (ref Values rules, object value) => rules.StartPaused = (C3StartPausedRule)value,
                 (C3StartPausedRule.Off, "off"),
                 (C3StartPausedRule.On, "on")),
+            new("shared-army", true, C3SharedArmyRule.Off, rules => rules.SharedArmyRule,
+                (ref Values rules, object value) => rules.SharedArmy = (C3SharedArmyRule)value,
+                (C3SharedArmyRule.Off, "off"),
+                (C3SharedArmyRule.On, "on")),
             new("hide-names", true, C3PrivacyRule.Off, rules => rules.HideNamesRule,
                 (ref Values rules, object value) => rules.HideNames = (C3PrivacyRule)value,
                 (C3PrivacyRule.Off, "off"), (C3PrivacyRule.On, "on")),
@@ -560,7 +575,8 @@ namespace C3World
                 (ref Values rules, object value) => rules.Victory = (C3VictoryRule)value,
                 (C3VictoryRule.Elimination, "elimination"),
                 (C3VictoryRule.Territory, "territory"),
-                (C3VictoryRule.Score, "score")),
+                (C3VictoryRule.Score, "score"),
+                (C3VictoryRule.Siege, "siege")),
             Preset("time-limit", false, rules => rules.TimeLimit, (ref Values rules, string id) => rules.TimeLimit = id),
             new("defeat", true, C3DefeatRule.Buildings, rules => rules.Defeat,
                 (ref Values rules, object value) => rules.Defeat = (C3DefeatRule)value,

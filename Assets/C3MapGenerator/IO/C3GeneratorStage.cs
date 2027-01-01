@@ -256,7 +256,7 @@ namespace C3MapGenerator.IO
         {
             this.gameRoot = gameRoot;
             items = addons.Items;
-            roots = addons.Overlaid.Select(item => item.Directory).Append(gameRoot).ToArray();
+            roots = addons.Generating.Select(item => item.Directory).Append(gameRoot).ToArray();
             loaded = items.Reverse().Select(item => item.Directory).Append(gameRoot).ToArray();
             hostCalls = new Dictionary<string, C3DataStage.HostCall>
             {

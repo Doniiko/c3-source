@@ -277,6 +277,32 @@ namespace C3UI.Controls
         public void SetRowVisible(int row, bool visible) =>
             Rows.ElementAt(row).style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
 
+        // Shows the visible rows in this order, with a rule over each row that
+        // starts a group. A row is moved where it is drawn, not in the
+        // hierarchy: its index stays, and so do its open popup and focus.
+        public void ArrangeRows(IReadOnlyList<int> order, IReadOnlyCollection<int> groupStarts)
+        {
+            var own = new List<int>(order);
+            own.Sort();
+            for (int place = 0; place < order.Count; place++)
+            {
+                VisualElement row = Rows.ElementAt(order[place]);
+                row.style.translate = new Translate(0, (place - own.IndexOf(order[place])) * rowHeight);
+                bool starts = System.Linq.Enumerable.Contains(groupStarts, order[place]);
+                VisualElement? rule = row.Q("group-rule");
+                if (rule == null && starts)
+                {
+                    rule = new C3Rule { name = "group-rule", pickingMode = PickingMode.Ignore };
+                    // In the gap between the two rows' controls.
+                    rule.style.position = Position.Absolute;
+                    rule.style.left = rule.style.right = 0;
+                    rule.style.top = -2;
+                    row.Add(rule);
+                }
+                if (rule != null) rule.style.display = starts ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+        }
+
         public void Select(int index) => Rows.Select(index);
 
         private static VisualElement Spacer()

@@ -94,6 +94,9 @@ export type Operation = {
    why: string,
    started_at: number,
    deadline: number,
+   -- How near the army has come to the target, and when it last came nearer.
+   nearest: number?,
+   nearer_at: number?,
    counted: boolean,
    had_active_failure: boolean,
    prior_consec_failures: number,
@@ -143,6 +146,12 @@ local LEVEL_SCALE = levels.strike / TUNED_STRIKE
 local ARRIVE_RADIUS = 55
 local RESPONSE_RADIUS = 58
 local MAX_OP_SECONDS = 200
+-- Foot walks about 0.9 m a second. An army still on its way is not called
+-- off for being slow: it was turned back within sight of a far town.
+local MARCH_SPEED = 0.8
+local MAX_MARCH_SECONDS = 900
+local NEARER = 4
+local STALLED_SECONDS = 40
 local RAID_DURATION_LIMIT = 80
 local CONFIRM_SECONDS = 10
 local personality = require "@pkg/strategy/personality"
@@ -1289,6 +1298,14 @@ function goals.track(by_job: { [string]: Force })
          finish_op(op, "unknown", "approach scouted")
          continue
       end
+      if op.arrived_at == nil then
+         if dist < (op.nearest or math.huge) - NEARER then
+            op.nearest, op.nearer_at = dist, now
+         end
+         if now >= op.deadline and op.job ~= "riders" and now - (op.nearer_at or -math.huge) < STALLED_SECONDS then
+            op.deadline = now + STALLED_SECONDS / 2
+         end
+      end
       if now >= op.deadline then
          if op.arrived_at ~= nil or op.losses_own > 0 or op.losses_enemy > 0 then
             if op.target_destroyed or op.losses_enemy >= math.max(50, op.losses_own * 1.2) then
@@ -1346,9 +1363,9 @@ local function start_op(cand: Candidate, f: Force): Operation
       plan = plan,
       started_at = now,
       deadline = now + math.clamp(
-         world.distance(f.center, cand) / (if f.job == "riders" then 3 else 1.5) + 60,
+         world.distance(f.center, cand) / (if f.job == "riders" then 3 else MARCH_SPEED) + 60,
          90,
-         MAX_OP_SECONDS
+         if f.job == "riders" then MAX_OP_SECONDS else MAX_MARCH_SECONDS
       ),
       counted = false,
       had_active_failure = memory.has_active_failure(cand, cand.family or memory.family_of(f.job)),
@@ -1389,7 +1406,10 @@ local function is_op_valid(
       if active_posture == "defend" and not weak or stance == "prepare" then
          return false
       end
-      if not main_allowed(op, 0, f.strength, stance, wanted, op.support, weak) then
+      if
+         not main_allowed(op, 0, f.strength, stance, wanted, op.support, weak)
+         and not (weak and main_allowed(op, 0, f.strength, stance, wanted, op.support))
+      then
          return false
       end
    end
@@ -1460,7 +1480,7 @@ function goals.plan_for(
    -- but let a separate mounted party hit an exposed economy between waves.
    local counter = active_posture == "defend" and f.job == "riders"
    local hunting = false
-   if active_posture == "defend" and f.job == "main" then
+   if active_posture == "defend" and f.job == "main" and not (current and current.state == "engaged" and f.state == "engage") then
       for _, enemy in enemies.list do
          if nearness(enemy.slot) == 1 and prey(enemy.slot, f.strength, stance) then
             hunting = true
@@ -1523,7 +1543,15 @@ function goals.plan_for(
       return hold "review pending"
    end
    last_plan[f.job], empty_search[f.job] = now, false
-   local candidates = build_candidates(f, active_posture, stance, wanted, land)
+   -- A building remembered but gone is no target: picked, it was called off
+   -- at the next look and picked again, and the army stood.
+   local candidates: { Candidate } = {}
+   for _, cand in build_candidates(f, active_posture, stance, wanted, land) do
+      local row = if cand.target_id then c3.seen.object(cand.target_id) else nil
+      if cand.target_id == nil or row ~= nil and row:hostile(1) then
+         candidates[#candidates + 1] = cand
+      end
+   end
    local best: Candidate?, best_ev = nil, 0
    local min_ev = (
       if f.job == "riders"

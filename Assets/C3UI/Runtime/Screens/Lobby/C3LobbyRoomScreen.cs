@@ -833,9 +833,9 @@ namespace C3UI.Screens.Lobby
             saveView = preview;
             ShowSavePreview();
             int playing = 0;
-            foreach (C3LobbySeat seat in snapshot.Seats) playing += seat.Plays ? 1 : 0;
+            for (int seat = 0; seat < snapshot.Seats.Count; seat++) playing += snapshot.Leads(seat) ? 1 : 0;
             settings.Players = Math.Max(playing, 1);
-            settings.SetRoster(snapshot.Seats.Select((seat, index) => (seat, index)).Where(row => row.seat.Plays)
+            settings.SetRoster(snapshot.Seats.Select((seat, index) => (seat, index)).Where(row => snapshot.Leads(row.index))
                 .Select(row => (row.index, row.seat.Team, row.seat.Color)).ToArray(), snapshot.Assignments);
 
             // The last row is a Closed seat whose kind select adds it; other
@@ -919,6 +919,7 @@ namespace C3UI.Screens.Lobby
             }
             for (int index = 0; index < C3LobbyState.MaximumPlayers; index++)
                 seats.SetRowVisible(index, rows.Contains(index));
+            ArrangeByTeam(snapshot, rows);
             shownControls = controls;
 
             C3LobbyPlayer? me = snapshot.Player(player);
@@ -937,6 +938,25 @@ namespace C3UI.Screens.Lobby
             downloadProgress.text = downloading ? DownloadText(me!.Value) : string.Empty;
             downloadProgress.style.display = downloading ? DisplayStyle.Flex : DisplayStyle.None;
             RefreshProposals();
+        }
+
+        // Allies stand together: the teams in their order, then those without
+        // one, then the empty seats and spectators. Only the table's look: the
+        // seats and their numbers stay. Without teams it is the seats' order.
+        private void ArrangeByTeam(C3LobbySnapshot snapshot, List<int> rows)
+        {
+            int Group(int index)
+            {
+                C3LobbySeat seat = snapshot.Seats[index];
+                if (!seat.Plays && !(snapshot.Save is { } save && index < save.Countries.Count)) return int.MaxValue;
+                return seat.Team > 0 ? seat.Team : int.MaxValue - 1;
+            }
+
+            bool teams = rows.Any(index => Group(index) < int.MaxValue - 1);
+            List<int> order = teams ? rows.OrderBy(Group).ToList() : rows;
+            seats.ArrangeRows(order, teams
+                ? order.Where((index, place) => place > 0 && Group(index) != Group(order[place - 1])).ToList()
+                : new List<int>());
         }
 
         internal C3MatchPresets Presets => settings.Presets;
@@ -1633,8 +1653,8 @@ namespace C3UI.Screens.Lobby
         public void ShowIn(C3LoadingScreen loading, C3MatchSetup setup)
         {
             if (room == null) return;
-            int[] seats = Enumerable.Range(0, room.Seats.Count).Where(seat => room.Seats[seat].Plays).ToArray();
-            int local = room.Player(self) is { } player ? Array.IndexOf(seats, player.Seat) : -1;
+            int[] seats = Enumerable.Range(0, room.Seats.Count).Where(room.Leads).ToArray();
+            int local = room.Player(self) is { } player ? Array.IndexOf(seats, room.Lead(player.Seat)) : -1;
             int[] teams = setup.Countries.Select(country => country.Team).ToArray();
             bool Ally(int index) => C3LoadingScreen.Allied(teams, local < 0 ? null : local, index);
             loading.ShowMatch(process, setup,
@@ -2293,7 +2313,7 @@ namespace C3UI.Screens.Lobby
         }
 
         private List<int> PlayingSeats() => room == null ? new List<int>()
-            : Enumerable.Range(0, room.Seats.Count).Where(index => Seat(index).Plays).ToList();
+            : Enumerable.Range(0, room.Seats.Count).Where(index => room.Leads(index)).ToList();
 
         private int Strength(C3LobbySeat seat)
         {

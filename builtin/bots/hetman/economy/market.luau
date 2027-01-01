@@ -108,7 +108,7 @@ local NAME = {
 -- Over this much food in stock there is more than the town ever eats: the
 -- more of it, the lower the rate it is sold at and the more gold is kept
 -- for the army's upgrades; to this share of a rate and this much gold.
-local GLUT = 40000
+local GLUT = 12000
 local GLUT_FLOOR = 0.35
 local GLUT_GOLD = 40000
 local function glut(): number
@@ -363,6 +363,107 @@ function market.fund_advance(costs: { Cost })
    plan.take(sales)
 end
 
+-- What the town keeps of each while it swaps the rest for an upgrade of
+-- the army, and the share of the first rate under which it sells nothing.
+local ARMS_KEPT: { [C3ResourceKind]: number } = {
+   [Resource.Food] = 4000,
+   [Resource.Wood] = 3000,
+   [Resource.Stone] = 2000,
+   [Resource.Gold] = 1200,
+   [Resource.Iron] = 1000,
+   [Resource.Coal] = 800,
+}
+local ARMS_FLOOR = 0.6
+local ARMS_MARGIN = 1.06
+type Swap = { from: C3ResourceKind, to: C3ResourceKind, amount: number }
+local swaps: { Swap } = {}
+local swap_goal = ""
+
+local function rate(list: { number }, kind: C3ResourceKind): number
+   return list[(kind :: any) + 1] or 0
+end
+
+-- What the upgrade costs the town: what lies over at what it would sell
+-- for, the rest at what it must be bought for.
+function market.effort(costs: { Cost }): number
+   local sum = 0
+   for _, cost in costs do
+      local over = math.max(0, (plan.budget[cost.kind] or 0) - (ARMS_KEPT[cost.kind] or 0))
+      local own = math.min(over, cost.amount)
+      sum += own * rate(world.economy.sell, cost.kind)
+         + (cost.amount - own) * rate(world.economy.buy, cost.kind)
+   end
+   return sum
+end
+
+-- Swaps all that lies over for what an upgrade lacks, of every kind at
+-- once. Returns the share of the lack that what lies over can pay.
+function market.fund_arms(costs: { Cost }, goal: string): number
+   if
+      levels.market == "emergency"
+      or not opened
+      or investment
+      or #swaps > 0
+      or world.built(world.ROLE.market) == 0
+   then
+      return 0
+   end
+   local need: { [C3ResourceKind]: number } = {}
+   for _, cost in costs do
+      need[cost.kind] = cost.amount
+   end
+   local gaps: { { kind: C3ResourceKind, amount: number } } = {}
+   local owed = 0
+   for _, cost in costs do
+      local gap = cost.amount + (if cost.kind == Resource.Gold then ARMS_KEPT[cost.kind] else 0)
+         - math.max(0, plan.budget[cost.kind] or 0)
+      if gap > 0 then
+         gaps[#gaps + 1] = { kind = cost.kind, amount = gap }
+         owed += gap * rate(world.economy.buy, cost.kind)
+      end
+   end
+   if owed <= 0 then
+      return 1
+   end
+   local spare: { { kind: C3ResourceKind, amount: number, worth: number } } = {}
+   local wealth = 0
+   for kind, kept in ARMS_KEPT do
+      local over = math.min(plan.budget[kind] or 0, -treasury.shortfall(kind, 30)) - kept - (need[kind] or 0)
+      if kind ~= Resource.Gold and over >= 100 and fair(kind, gaps[1].kind, ARMS_FLOOR) then
+         local worth = over * rate(world.economy.sell, kind)
+         spare[#spare + 1] = { kind = kind, amount = over, worth = worth }
+         wealth += worth
+      end
+   end
+   local share = wealth / (owed * ARMS_MARGIN)
+   if share < 1 or not reviewing() then
+      return math.min(share, 0.99)
+   end
+   table.sort(spare, function(a, b): boolean
+      return a.worth > b.worth
+   end)
+   swap_goal = goal
+   local at = 1
+   for _, gap in gaps do
+      local left = gap.amount * rate(world.economy.buy, gap.kind) * ARMS_MARGIN
+      while left > 0 and spare[at] do
+         local one = spare[at]
+         local sell = rate(world.economy.sell, one.kind)
+         local amount = math.min(math.ceil(left / sell), math.floor(one.amount))
+         if amount >= 1 then
+            swaps[#swaps + 1] = { from = one.kind, to = gap.kind, amount = amount }
+            plan.take { { kind = one.kind, amount = amount } }
+            one.amount -= amount
+            left -= amount * sell
+         end
+         if one.amount < 1 then
+            at += 1
+         end
+      end
+   end
+   return 1
+end
+
 function market.fund_building(costs: { Cost }, times: number, floor: number, goal: string?): boolean
    for _, item in costs do
       if
@@ -610,9 +711,17 @@ function market.think()
       end
       return
    end
+   local arms = swaps
+   swaps = {}
    local food, gold = world.stock[Resource.Food] or 0, world.stock[Resource.Gold] or 0
    if food < HUNGER and gold > GOLD_KEPT then
       trade(host.id, Resource.Gold, Resource.Food, math.min(GOLD_LOT, gold - GOLD_KEPT), "hunger")
+      return
+   end
+   if #arms > 0 then
+      for _, swap in arms do
+         trade(host.id, swap.from, swap.to, swap.amount, swap_goal, swap.amount)
+      end
       return
    end
    if not reviewing() then

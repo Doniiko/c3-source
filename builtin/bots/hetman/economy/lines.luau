@@ -33,7 +33,7 @@ local lines = {}
 -- it the centres go back to training, and what a host keeps queued of a
 -- counted order.
 local WORKFORCE_START = 20
-local WORKFORCE_A_MINUTE = 14
+local WORKFORCE_A_MINUTE = 19
 local PEASANTS_SHORT = 3
 -- The iron in stock under which the barracks trains musketeers, and over
 -- which it goes back to pikemen.
@@ -251,18 +251,28 @@ end
 
 -- The foot of the nation's own among what a building of the role trains.
 local function own_kind(role: number): string?
-   local host = world.standing(role)[1]
-   if host == nil then
+   local hosts = world.standing(role)
+   if #hosts == 0 then
       return nil
    end
    if world.seconds - (own_looked[role] or -math.huge) < HORSE_SECONDS then
       return own_foot[role] or nil
    end
    own_looked[role] = world.seconds
-   local menu = c3.own.menu(host.id)
+   local options: { ObjectOption } = {}
+   local seen: { [string]: boolean } = {}
+   for _, host in hosts do
+      local menu = c3.own.menu(host.id)
+      for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
+         if entry.definition and not seen[entry.definition] and open_entry(entry) then
+            seen[entry.definition] = true
+            options[#options + 1] = entry
+         end
+      end
+   end
    local best: string?, most = nil, 0
    local told: { string } = {}
-   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
+   for _, entry in options do
       local name = entry.definition
       if not name then
          continue
@@ -307,6 +317,35 @@ local function strength_of(name: string): number
    return own.completed + own.queued
 end
 
+-- What each barracks can train itself: one taken from a neighbour knows only
+-- what its nation has learned, and its list is not the town's.
+type Shelf = { at: number, open: { [string]: boolean }, pike: string?, shot: string? }
+local SHELF_SECONDS = 5
+local shelves: { [number]: Shelf } = {}
+local function shelf_of(host: world.Entity, pike_role: number, shot_role: number, own: string?): Shelf
+   local known = shelves[host.id]
+   if known and world.seconds - known.at < SHELF_SECONDS then
+      return known
+   end
+   local shelf: Shelf = { at = world.seconds, open = {}, pike = nil, shot = nil }
+   local menu = c3.own.menu(host.id)
+   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
+      local name = entry.definition
+      if name and open_entry(entry) then
+         world.learn(name)
+         shelf.open[name] = true
+         local kind = world.role_of(name)
+         if kind == pike_role then
+            shelf.pike = shelf.pike or name
+         elseif kind == shot_role and name ~= own then
+            shelf.shot = shelf.shot or name
+         end
+      end
+   end
+   shelves[host.id] = shelf
+   return shelf
+end
+
 -- Each hall trains for a while what the foot is furthest short of.
 local function halls(scarce: boolean)
    local ROLE = world.ROLE
@@ -314,38 +353,30 @@ local function halls(scarce: boolean)
    if #hosts == 0 then
       return
    end
-   local pike, shot = nil :: string?, nil :: string?
-   local menu = c3.own.menu(hosts[1].id)
-   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
-      if entry.definition and open_entry(entry) then
-         local kind = world.role_of(entry.definition)
-         if kind == ROLE.pikeman18 then
-            pike = pike or entry.definition
-         elseif kind == ROLE.musketeer18 and entry.definition ~= own_kind(ROLE.barracks18) then
-            shot = shot or entry.definition
-         end
-      end
-   end
    local own = own_kind(ROLE.barracks18)
    local target = counters.mix().pike
-   local share: { [string]: number } = {}
-   local rest = if own then 1 - OWN_SHARE else 1
-   if pike then
-      share[pike] = rest * target
-   end
-   -- The new pikemen take no iron: where it is short they are the line.
-   if shot and not (scarce and pike) then
-      share[shot] = rest * (1 - target)
-   end
-   if own then
-      share[own] = OWN_SHARE
-   end
-   local have: { [string]: number }, total = {}, 0
-   for name in share do
-      have[name] = strength_of(name)
-      total += have[name]
-   end
+   local have: { [string]: number } = {}
    for _, host in hosts do
+      local shelf = shelf_of(host, ROLE.pikeman18, ROLE.musketeer18, own)
+      local pike, shot = shelf.pike, shelf.shot
+      local mine = if own and shelf.open[own] then own else nil
+      local share: { [string]: number } = {}
+      local rest = if mine then 1 - OWN_SHARE else 1
+      if pike and (shot or mine or not counters.late()) then
+         share[pike] = rest * target
+      end
+      -- The new pikemen take no iron: where it is short they are the line.
+      if shot and not (scarce and pike) then
+         share[shot] = rest * (1 - target)
+      end
+      if mine then
+         share[mine] = OWN_SHARE
+      end
+      local total = 0
+      for name in share do
+         have[name] = have[name] or strength_of(name)
+         total += have[name]
+      end
       local one = runs[host.id]
       if
          not one
@@ -372,7 +403,6 @@ local function halls(scarce: boolean)
       if fact then
          local made = RUN_SECONDS / math.max(1, fact.build_seconds)
          have[one.product] += made
-         total += made
       end
       line(ROLE.barracks18, one.product, host)
    end
@@ -391,24 +421,20 @@ local function old_barracks(scarce: boolean)
    if #hosts == 0 then
       return
    end
-   local pike, musket = nil :: string?, nil :: string?
-   local menu = c3.own.menu(hosts[1].id)
-   for _, entry in (if menu then menu.options else {}) :: { ObjectOption } do
-      if entry.definition and open_entry(entry) then
-         local kind = world.role_of(entry.definition)
-         if kind == ROLE.pikeman then
-            pike = pike or entry.definition
-         elseif kind == ROLE.musketeer then
-            musket = musket or entry.definition
-         end
-      end
-   end
    local late = world.minutes >= SHOT_MINUTE
    local own = if late then own_kind(ROLE.barracks) else nil
    local soldiers = #world.soldiers
    for index, host in hosts do
+      local shelf = shelf_of(host, ROLE.pikeman, ROLE.musketeer, nil)
+      local pike, musket = shelf.pike, shelf.shot
       local one = runs[host.id]
-      if not one or one.until_at <= world.seconds or one.scarce ~= scarce then
+      if
+         not one
+         or one.until_at <= world.seconds
+         or one.scarce ~= scarce
+         or not shelf.open[one.product]
+         or counters.late() and one.product == pike
+      then
          local product: string?
          if not late then
             product = if scarce then musket or pike else pike or musket
@@ -416,13 +442,14 @@ local function old_barracks(scarce: boolean)
             index == 1
             and pike
             and not scarce
+            and not counters.late()
             and strength_of(pike) < math.max(GUARD_PIKES, soldiers * GUARD_SHARE)
          then
             product = pike
-         elseif own and index > 1 and index == #hosts and strength_of(own) < soldiers * OWN_SHARE then
+         elseif own and shelf.open[own] and index > 1 and index == #hosts and strength_of(own) < soldiers * OWN_SHARE then
             product = own
          else
-            product = musket or pike
+            product = musket or if counters.late() then nil else pike
          end
          if product == nil then
             runs[host.id] = nil
@@ -567,6 +594,11 @@ function lines.settle()
    for id in runs do
       if not world.by_id[id] then
          runs[id] = nil
+      end
+   end
+   for id in shelves do
+      if not world.by_id[id] then
+         shelves[id] = nil
       end
    end
    for id in asked do
