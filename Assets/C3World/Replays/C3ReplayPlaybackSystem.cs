@@ -36,6 +36,67 @@ namespace C3World
         private bool seeking;
         internal event Action? SeekFinished;
 
+        // A live watch keeps up with its match by itself (C3LiveWatchPace). A
+        // viewer who went back, paused for long or chose a slower speed leaves
+        // the live edge, and is back once they reach it.
+        private const double EdgeSeconds = 3;
+        private const double LongPauseSeconds = 10;
+        private const float SpeedStep = 0.005f;
+        private readonly C3LiveWatchPace pace = new();
+        private bool keepsUp = true;
+        private float? chosenSpeed;
+        private double pausedAt;
+        // At the live edge the picture waits once for what it will keep in
+        // hand, instead of stopping at the end of each of the first portions.
+        private const double FirstSpareSeconds = 1.5;
+        private const double FirstWaitSeconds = 3;
+        private double? waitsSince;
+        private bool spared;
+
+        private bool Spared(C3ReplayPlayback live)
+        {
+            if (spared || !keepsUp || live.StreamEnded) return true;
+            waitsSince ??= Now;
+            spared = live.NewestTick >= Tick + FirstSpareSeconds * live.TicksPerSecond || Now - waitsSince > FirstWaitSeconds;
+            return spared;
+        }
+
+        private static double Now => UnityEngine.Time.realtimeSinceStartupAsDouble;
+
+        // The viewer's own choice of speed.
+        internal void ChooseSpeed(float speed) => chosenSpeed = speed;
+
+        private bool ChoseSlower(C3ReplayPlayback live) =>
+            chosenSpeed is { } speed && speed * live.TicksPerSecond < pace.Rate * 0.95;
+
+        private void FollowMatch(C3ReplayPlayback live)
+        {
+            double now = Now;
+            // A decided match lets every watcher see to its end at once: that
+            // leap is no pace.
+            if (!live.StreamEnded) pace.Reported(now, live.AllowedTick);
+            pace.Arrived(now, live.NewestTick);
+        }
+
+        private void KeepUp(C3ReplayPlayback live)
+        {
+            double now = Now;
+            RefRW<C3MatchTime> time = SystemAPI.GetSingletonRW<C3MatchTime>();
+            float current = time.ValueRO.Speed;
+            float matchSpeed = (float)(pace.Rate / Math.Max(1, (int)live.TicksPerSecond));
+            float speed;
+            if (live.StreamEnded) speed = chosenSpeed ?? (pace.Rate > 0 ? matchSpeed : current);
+            else
+            {
+                if (ChoseSlower(live)) keepsUp = false;
+                else if (!keepsUp && pace.Rate > 0 && pace.Behind(now, Tick) <= 1) keepsUp = true;
+                speed = keepsUp ? pace.Speed(now, Tick, live.TicksPerSecond, current)
+                    : chosenSpeed ?? Math.Max(C3MatchSpeeds.RealTime, matchSpeed);
+            }
+            speed = Math.Clamp(speed, C3MatchSpeeds.Minimum, C3MatchSpeeds.Maximum);
+            if (Math.Abs(speed - current) >= SpeedStep) time.ValueRW.Speed = speed;
+        }
+
         // A fixed-rate take advances by its accepted playback steps. Rebase
         // each window at its own seek, independent of how long the seek took.
         internal void RecordAt(int fps)
@@ -82,6 +143,13 @@ namespace C3World
         {
             seekFrom = from;
             seeking = true;
+            if (replay.IsLiveStream)
+            {
+                keepsUp = replay.EndTick <= tick + EdgeSeconds * replay.TicksPerSecond;
+                if (keepsUp) chosenSpeed = null;
+                spared = false;
+                waitsSince = null;
+            }
             Play(replay, tick);
             RunSimulation(true);
         }
@@ -93,6 +161,8 @@ namespace C3World
             get => paused;
             set
             {
+                if (value && !paused) pausedAt = Now;
+                else if (!value && paused && Now - pausedAt > LongPauseSeconds) keepsUp = false;
                 paused = value;
                 if (Failure != null)
                 {
@@ -117,6 +187,7 @@ namespace C3World
 
             if (Failure != null) return;
             playback.PollStream();
+            if (playback.IsLiveStream) FollowMatch(playback);
             if (receive.ProtocolFailure is { } failure)
             {
                 Fail(failure);
@@ -175,7 +246,8 @@ namespace C3World
                 if (paused) RunSimulation(false);
             }
 
-            if (playback.WaitingForStream)
+            if (playback.IsLiveStream) KeepUp(playback);
+            if (playback.WaitingForStream || playback.IsLiveStream && !Spared(playback))
             {
                 startTick = Tick;
                 startElapsed = World.Time.ElapsedTime;

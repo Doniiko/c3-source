@@ -214,6 +214,11 @@ namespace C3World
             new(stream, bootstrap, checkpoint, initialBatches);
 
         public bool IsLiveStream => stream != null;
+        // A live watch's pace (C3LiveWatchPace): the tick the match may be seen
+        // to, the newest one that arrived, and whether more will come.
+        internal ulong AllowedTick => stream?.AllowedTick ?? 0;
+        internal ulong NewestTick => highestStreamTick;
+        internal bool StreamEnded => stream != null && (stream.MatchEnded || stream.Failure != null);
         public uint DelaySeconds => stream?.DelaySeconds ?? 0;
         internal C3SpectatorStreamClient? Stream => stream;
 
@@ -327,6 +332,8 @@ namespace C3World
         {
             if (stream == null) return;
             stream.Update();
+            if (transport != null && stream.TryTakeWatchers(out byte[] watching))
+                transport.DeliverRecorded(C3NetworkPacketKind.MatchWatchers, watching);
             while (stream.TryTakeEndCountdown(out byte[] countdown))
                 transport?.DeliverRecorded(C3NetworkPacketKind.MatchEndsIn, countdown);
             while (stream.TryTakeChunk(out C3SpectatorChunk chunk))

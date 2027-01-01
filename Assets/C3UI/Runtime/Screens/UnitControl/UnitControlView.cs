@@ -579,6 +579,10 @@ namespace C3UI.Screens.UnitControl
             hud.panel?.focusController?.IgnoreEvent(evt);
         }
 
+        // Where the allies' panel goes, once the HUD is up.
+        public VisualElement? AlliesSlot => hud?.Allies;
+        public void ShowAllies(bool shown) => hud?.ShowAllies(shown);
+
         private void UpdatePlayersOverlay()
         {
             if (hud == null) return;
@@ -858,6 +862,9 @@ namespace C3UI.Screens.UnitControl
             badge = text;
             hud?.ShowBadge(asPlayed ? null : text);
         }
+
+        // The line naming who watches the match; null hides it.
+        public void SetWatchers(string? text) => hud?.ShowWatchers(text);
 
         // A replay shown as its player saw it, for a video: no replay badge,
         // chat or build line. Kept for a HUD rebuilt meanwhile.

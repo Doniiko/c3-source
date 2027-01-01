@@ -121,6 +121,10 @@ namespace C3World
         // A player's word on a treaty, and what the server tells it of them.
         MatchTreatySend = 60,
         MatchTreatyState = 61,
+        // A player's word to an ally, and what the server tells it of its
+        // allies' stocks and requests.
+        MatchAllySend = 62,
+        MatchAllyState = 63,
 
         // Server to client, in batches: replication and state on the State
         // channel.
@@ -219,7 +223,7 @@ namespace C3World
     {
         // Multiplayer wire protocol version shared by lobby, match and
         // spectator handshakes; bump only on incompatible wire changes.
-        public const int Version = 6;
+        public const int Version = 7;
         public const byte Magic = 0xC3;
         public const int HeaderSize = 2;
         public const int MaximumPacketBytes = C3NetworkLimits.MaximumMessageBytes;

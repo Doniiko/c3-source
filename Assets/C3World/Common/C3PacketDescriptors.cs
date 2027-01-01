@@ -160,6 +160,8 @@ namespace C3World
             OutOfBand(C3NetworkPacketKind.MatchPing, ToClient, recorded: true);
             OutOfBand(C3NetworkPacketKind.MatchTreatySend, ToServer, Player);
             OutOfBand(C3NetworkPacketKind.MatchTreatyState, ToClient);
+            OutOfBand(C3NetworkPacketKind.MatchAllySend, ToServer, Player);
+            OutOfBand(C3NetworkPacketKind.MatchAllyState, ToClient);
             OutOfBand(C3NetworkPacketKind.MatchSurrender, ToServer, Player);
             OutOfBand(C3NetworkPacketKind.MatchResults, ToClient, recorded: true);
             OutOfBand(C3NetworkPacketKind.MatchFlushRecording, ToServer, Player, C3PacketAdmission.Budgeted);

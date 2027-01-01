@@ -88,11 +88,12 @@ namespace C3Presentation
         // A live watch at the stream's edge shows the knob at the end and Live
         // for the length, as a video site's live player does: the edge moves
         // in steps as the stream's status and chunks arrive, and playback
-        // waits at it, so any knob drawn there would jitter. A seek back
+        // stays a little behind it (C3LiveWatchPace), so any knob drawn there
+        // would jitter. A seek back
         // leaves it; catching up within LiveEdgeSeconds pins it again, and
         // falling LeaveEdgeSeconds behind (a pause) leaves it too.
-        private const double LiveEdgeSeconds = 3;
-        private const double LeaveEdgeSeconds = 10;
+        private const double LiveEdgeSeconds = 8;
+        private const double LeaveEdgeSeconds = 14;
         private bool atLiveEdge = true;
         // A live watch's stream ended with a reason: what arrived plays on to
         // its end, and nothing is left to seek to.

@@ -1323,7 +1323,11 @@ local function raid(riders: Force, main: Force)
       return
    end
    local threat = sight.threats[1]
-   if threat and threat.raid and threat.hits and threat.strength <= riders.strength * 1.5 then
+   local aim = riders.goal
+   local nearly = aim ~= nil
+      and offensive(aim)
+      and world.distance(riders.center, aim) < world.distance(riders.center, world.home)
+   if threat and threat.raid and threat.hits and not nearly and threat.strength <= riders.strength * 1.5 then
       head.preempt "riders"
       force.aim(riders, {
          kind = "attack",

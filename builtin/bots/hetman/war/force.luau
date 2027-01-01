@@ -217,6 +217,10 @@ local HOME_CHARGE_ODDS = 0.8
 -- How long a force stands off its own ground facing an enemy it cannot
 -- charge before it steps back.
 local STANDOFF_SECONDS = 45
+-- And only from an enemy the stronger there: an army that had the better of
+-- its fight turned its back at a town's edge, five times in a row, and lost
+-- a fifth of itself on each way out.
+local STANDOFF_ODDS = 0.85
 -- Seconds between two attack orders at a building.
 local STRIKE_SECONDS = 20
 -- Loose foot moves in blocks of this many.
@@ -1846,6 +1850,7 @@ function force.act(f: Force, hold_inside: ((Point) -> boolean)?)
          -- slow bleed under its fire: the force steps back out of sight.
          if
             now - f.since >= STANDOFF_SECONDS
+            and own_near < enemy_near * STANDOFF_ODDS
             and f.job ~= "guard"
             and not on_home_ground
             and not defending

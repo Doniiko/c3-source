@@ -120,6 +120,7 @@ namespace C3World
             transport.Handle(C3Packets.ChatSend, OnChatSend);
             transport.Handle(C3Packets.PingSend, OnPingSend);
             transport.Handle(C3Packets.TreatySend, OnTreatySend);
+            transport.Handle(C3Packets.AllySend, OnAllySend);
             transport.Handle(C3Packets.Command, OnCommand);
             transport.Handle(C3Packets.Shutdown, OnShutdown);
             transport.Handle(C3Packets.StopServer, OnStopServer);
@@ -422,6 +423,7 @@ namespace C3World
             transport.Unhandle(C3Packets.KickSpectator, OnKickSpectator);
             transport.Unhandle(C3Packets.ChatSend, OnChatSend);
             transport.Unhandle(C3Packets.TreatySend, OnTreatySend);
+            transport.Unhandle(C3Packets.AllySend, OnAllySend);
             transport.Unhandle(C3Packets.Command, OnCommand);
             transport.Unhandle(C3Packets.Shutdown, OnShutdown);
             transport.Unhandle(C3Packets.StopServer, OnStopServer);
@@ -709,6 +711,12 @@ namespace C3World
                 players.RequestTreaty(player, message);
         }
 
+        private void OnAllySend(int peerId, in C3AllyCommand message)
+        {
+            if (players.TryGetPlayer(peerId, out int player) && !players.Spectates(player))
+                players.RequestAlly(player, message);
+        }
+
         private void OnPingSend(int peerId, in C3PingSend message)
         {
             if (!players.TryGetPlayer(peerId, out int player) || players.Spectates(player)) return;
@@ -864,6 +872,7 @@ namespace C3World
             transport.Handle(C3Packets.Chat, OnChat);
             transport.Handle(C3Packets.Ping, OnPing);
             transport.Handle(C3Packets.TreatyState, OnTreatyState);
+            transport.Handle(C3Packets.AllyState, OnAllyState);
             transport.Handle(C3Packets.SpectatorChat, OnSpectatorChat);
             transport.Handle(C3Packets.MatchEnded, OnMatchEnded);
             transport.Handle(C3Packets.MatchEndsIn, OnMatchEndsIn);
@@ -1112,6 +1121,14 @@ namespace C3World
         public C3TreatyState? Treaties { get; private set; }
         public event Action<C3TreatyState>? TreatiesChanged;
 
+        // This player's request to an ally, or its answer to one.
+        public void SendAlly(in C3AllyCommand command) =>
+            transport.SendOutOfBandToServer(C3AllyCommand.Packet(command));
+
+        // What the server last told of this player's allies, if anything.
+        public C3AllyState? Allies { get; private set; }
+        public event Action<C3AllyState>? AlliesChanged;
+
         // A ping from this client's team, or its own.
         public event Action<C3Ping>? PingReceived;
         // The server refused this client's pings for now.
@@ -1208,6 +1225,7 @@ namespace C3World
             transport.Unhandle(C3Packets.MatchEndsIn, OnMatchEndsIn);
             transport.Unhandle(C3Packets.RecordingFlushed, OnRecordingFlushed);
             transport.Unhandle(C3Packets.TreatyState, OnTreatyState);
+            transport.Unhandle(C3Packets.AllyState, OnAllyState);
             transport.Unhandle(C3Packets.CommandReply, OnCommandReply);
             transport.Unhandle(C3Packets.RecordingTrouble, OnRecordingTrouble);
         }
@@ -1310,6 +1328,12 @@ namespace C3World
         {
             Treaties = message;
             TreatiesChanged?.Invoke(message);
+        }
+
+        private void OnAllyState(int peerId, in C3AllyState message)
+        {
+            Allies = message;
+            AlliesChanged?.Invoke(message);
         }
 
         private void OnPing(int peerId, in C3Ping message)

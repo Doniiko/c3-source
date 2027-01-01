@@ -90,6 +90,8 @@ namespace C3World
             public readonly Queue<double> ChatAccepted = new(ChatSustainedCount);
             public bool ChatWarned;
             public bool EndSent;
+            // The list of watchers it was last sent.
+            public byte[]? Watchers;
         }
 
         private readonly struct PreparedChunk
@@ -356,8 +358,15 @@ namespace C3World
 
             bool due = now - lastStatus >= StatusInterval.TotalSeconds;
             if (due) lastStatus = now;
+            byte[]? watching = due ? players?.WatchersPacket() : null;
             foreach ((int peerId, Spectator spectator) in spectators)
             {
+                // The watchers see who else watches, as the players do.
+                if (watching != null && (spectator.Watchers == null || !watching.AsSpan().SequenceEqual(spectator.Watchers)))
+                {
+                    spectator.Watchers = watching;
+                    transport.SendOutOfBand(peerId, watching);
+                }
                 ulong allowed = AllowedFor(spectator);
                 bool streamEnded = matchDecided && allowed >= matchEndTick;
                 if (!due && (!streamEnded || spectator.EndAnnounced)) continue;

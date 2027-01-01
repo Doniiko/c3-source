@@ -442,6 +442,7 @@ namespace C3Presentation
                 orphanTextsAt = Time.unscaledTime + 1f;
             }
             UpdateTreaties();
+            UpdateAllies();
             session.Rooms.Update();
             FlushPendingSpectatorRequests();
             // An external watch is a match too: its stream carries the roster.
@@ -449,6 +450,7 @@ namespace C3Presentation
                 (MatchClient() ?? (session.Match.Current is ReplayMatch { IsLiveSpectator: true } watch ? watch.Client : null))
                 is { } playersClient)
                 playersHud.PlayersSource = () => PlayersOverlayRows(playersClient);
+            UpdateWatchers();
             session.Rejoins.Update(session.Flow.Transitioning);
             session.Backups.Update(session.Flow.Transitioning);
             multiplayer?.Update();

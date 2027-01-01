@@ -826,6 +826,7 @@ namespace C3World
         public void SetSpeed(float speed)
         {
             Client.SetSpeed(speed);
+            if (IsLiveSpectator) pacing.ChooseSpeed(speed);
             Speed = speed;
         }
 

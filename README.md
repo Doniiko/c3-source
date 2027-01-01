@@ -2,8 +2,8 @@
 
 Неофициальная переделка «Казаков 3» на Unity. Это **изменённая версия** проекта
 [C3](https://github.com/c3-unofficial-remake/c3-source-code), основа: C3 v0.7.2.
-Изменения сделаны в декабре 2026 года. Здесь лежат исходники той версии, которую
-мы раздаём: **E1.0.07 от 01.01.2027**.
+Изменения сделаны в декабре 2026 и январе 2027 года. Здесь лежат исходники той версии, которую
+мы раздаём: **E1.0.11 от 01.01.2027**.
 
 **Чтобы играть, нужна своя установленная Cossacks 3 (Steam или GOG).** Картинок,
 звуков и карт оригинала здесь нет: игра читает их из вашей копии.
@@ -12,7 +12,8 @@
 
 - матчи до 25 стран, своя карта на 25 игроков;
 - договоры между игроками: мир с залогом и последствиями за нарушение;
-- боты: сильнее, выполняют приказы союзника;
+- боты: сильнее, доводят атаки до конца, выполняют приказы союзника;
+- вкладка «Союзники»: запасы союзников и просьбы о ресурсах;
 - передача матча другому игроку, если хост вышел;
 - «Честные команды», готовность игроков, подсказка, кому быть хостом;
 - надписи над зданиями, подсказки о запасах и атаках, свободные казармы;
@@ -41,7 +42,7 @@ Unity ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)). Чужие части и их л
 ---
 
 **English.** This is a modified version of C3 v0.7.2, an unofficial Cossacks 3
-reimplementation, changed in December 2026 and January 2027. It is the source of release E1.0.07
-(2026-12-30). You need your own copy of Cossacks 3; no game data ships here.
+reimplementation, changed in December 2026 and January 2027. It is the source of release E1.0.11
+(2027-01-01). You need your own copy of Cossacks 3; no game data ships here.
 Licensed under GPL-3.0-or-later with the additional permission in LICENSE-EXCEPTION.
 Not affiliated with GSC Game World or with the original C3 authors.

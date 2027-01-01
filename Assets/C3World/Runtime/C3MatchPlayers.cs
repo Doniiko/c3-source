@@ -176,6 +176,37 @@ namespace C3World
             transport.SendOutOfBand(peer, C3TreatyState.Packet(treaties.StateFor(controls.Mask, controls.Primary.Value)));
         }
 
+        private C3AllyDesk? allies;
+        private double alliesAt = double.NegativeInfinity;
+
+        // Once a second, and as a player says something: each player in the
+        // match learns what its allies hold and ask for.
+        private void UpdateAllies(bool now = false)
+        {
+            double time = Clock();
+            if (!now && time < alliesAt + 1) return;
+            alliesAt = time;
+            allies ??= new C3AllyDesk(session);
+            allies.Survey(time);
+            ulong humans = HumanSlots();
+            for (int player = 0; player < roster.Players.Count; player++)
+            {
+                if (peers[player] is not int peer) allies.Forget(player);
+                else if (allies.News(player, roster.Players[player].Controls, IsPlaying(player), humans, time) is { } packet)
+                    transport.SendOutOfBand(peer, packet);
+            }
+            allies.Told();
+        }
+
+        internal void RequestAlly(int player, in C3AllyCommand command)
+        {
+            if (!IsPlaying(player) || !session.Rules.Helpers || allies == null) return;
+            uint own = roster.Players[player].Controls.Primary.Value;
+            allies.Take(own, HumanSlots(), command, Clock(), (bot, resource) =>
+                session.World.GetExistingSystemManaged<C3Bot.C3BotSystem>()?.Asked(own, bot, resource));
+            UpdateAllies(now: true);
+        }
+
         internal void RequestTreaty(int player, in C3TreatyCommand command)
         {
             if (IsPlaying(player)) treaties?.Request(roster.Players[player].Controls.Primary.Value, command);
@@ -256,8 +287,16 @@ namespace C3World
         private byte[] WatchersPacket(int viewer)
         {
             bool spectator = ConnectionPlayer(viewer).Controls.IsEmpty;
-            bool named = MatchDecided || !session.Rules.HidesNamesFrom(spectator);
-            bool controls = roster.MayControlMatch(viewer);
+            return WatchersPacket(MatchDecided || !session.Rules.HidesNamesFrom(spectator),
+                controls: roster.MayControlMatch(viewer));
+        }
+
+        // As an external watcher sees it: nobody's identity.
+        internal byte[] WatchersPacket() =>
+            WatchersPacket(MatchDecided || !session.Rules.HidesNamesFrom(spectator: true), controls: false);
+
+        private byte[] WatchersPacket(bool named, bool controls)
+        {
             var seen = new C3MatchWatcher[watchers.Count];
             for (int index = 0; index < seen.Length; index++)
             {
@@ -569,6 +608,7 @@ namespace C3World
         // the player connected or dropped.
         internal void UpdatePings()
         {
+            UpdateAllies();
             double now = Clock();
             if (now - lastPingBroadcast < PingInterval.TotalSeconds) return;
             lastPingBroadcast = now;
@@ -1209,6 +1249,7 @@ namespace C3World
             if (roster.Players[player].Controls.IsEmpty) views?.SendTracksTo(peerId);
             BroadcastRoster(except: peerId);
             SendTreaties(player);
+            allies?.Forget(player);
             Joined?.Invoke(player);
         }
 

@@ -31,8 +31,12 @@ namespace C3UI.Controls.Hud
         public C3HudControlGroups ControlGroups { get; } = new();
         public C3GameMenuButton Menu { get; } = new() { name = "menu" };
         public C3HudPlanQueue Plans { get; } = new();
+        // Under the build line, over the plan queue: the allies' tab.
+        public VisualElement Allies { get; } = new() { name = "hud-allies", pickingMode = PickingMode.Ignore };
         // The build under the menu: faint, always on, never in the way of a click.
         private readonly Label build = new() { name = "hud-build", pickingMode = PickingMode.Ignore };
+        // Who watches the match, under the build.
+        private readonly Label watchers = new() { name = "hud-watchers", enableRichText = false, pickingMode = PickingMode.Ignore };
         public C3HudChat Chat { get; } = new();
         public C3HudNotifications Notifications { get; } = new();
         public C3MinimapControl Minimap { get; } = new() { name = "minimap" };
@@ -140,7 +144,18 @@ namespace C3UI.Controls.Hud
             build.AddToClassList("c3-minimap-status");
             build.text = C3Build.ShortVersion;
             canvas.Add(build);
+            watchers.AddToClassList("c3-minimap-status");
+            watchers.style.display = DisplayStyle.None;
+            watchers.style.position = Position.Absolute;
+            watchers.style.fontSize = 15;
+            watchers.style.overflow = Overflow.Hidden;
+            watchers.style.textOverflow = TextOverflow.Ellipsis;
+            canvas.Add(watchers);
             canvas.Add(Plans);
+            Allies.style.position = Position.Absolute;
+            canvas.Add(Allies);
+            Plans.RegisterCallback<GeometryChangedEvent>(_ => RefreshScale());
+            Minimap.RegisterCallback<GeometryChangedEvent>(_ => RefreshScale());
             Messages.Add(Chat);
             BottomLeft.Add(Messages);
             BottomLeft.Add(Selection);
@@ -206,6 +221,15 @@ namespace C3UI.Controls.Hud
             DisplayStyle display = asPlayed ? DisplayStyle.None : DisplayStyle.Flex;
             Chat.style.display = display;
             build.style.display = display;
+            watchers.style.visibility = asPlayed ? Visibility.Hidden : StyleKeyword.Null;
+        }
+
+        public void ShowWatchers(string? text)
+        {
+            if (watchers.text == (text ?? string.Empty)) return;
+            watchers.text = text ?? string.Empty;
+            watchers.style.display = text == null ? DisplayStyle.None : DisplayStyle.Flex;
+            RefreshScale();
         }
 
         public void ShowBadge(string? text)
@@ -256,7 +280,21 @@ namespace C3UI.Controls.Hud
             Menu.style.top = TopInset;
             badge.style.top = TopInset;
             build.style.top = 41 + TopInset;
-            Plans.style.top = 62 + TopInset;
+            // Beside the spectator strip, whose windows stand at the right edge;
+            // a player's goes under the build line.
+            bool watching = badge.style.display != DisplayStyle.None;
+            watchers.style.top = (watching ? 9 : 61) + TopInset;
+            watchers.style.left = watching ? badge.layout.width + 10 : StyleKeyword.Auto;
+            watchers.style.right = watching ? StyleKeyword.Auto : 8;
+            watchers.style.maxWidth = watching ? Mathf.Max(60, leftHudWidth - badge.layout.width - 14) : canvasWidth / 3;
+            watchers.style.unityTextAlign = watching ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+            float plansTop = (watching || watchers.style.display == DisplayStyle.None ? 62 : 84) + TopInset;
+            // The allies' tab keeps the corner, and the plans go under it.
+            float alliesTop = plansTop;
+            Allies.style.top = alliesTop;
+            Allies.style.right = 4;
+            if (alliesShown) plansTop += C3UI.Screens.Menu.C3AlliesPanel.TabHeight;
+            Plans.style.top = plansTop;
             ResourcesPanel.style.scale = new Scale(new Vector2(resourceScale, resourceScale));
             float leftTop = (shareTop ? 0 : 51 * resourceScale + gap) + TopInset;
             // The spectator strip holds the corner: the population and the
@@ -281,7 +319,11 @@ namespace C3UI.Controls.Hud
             // leaves (#hud-messages' margins inside it) or the resource bar.
             float canvasHeight = height / hudScale;
             // Down to the minimap's art (279 high) and a gap, never over it.
-            Plans.MaximumHeight = canvasHeight - 279 - gap - (62 + TopInset);
+            Plans.MaximumHeight = canvasHeight - 279 - gap - plansTop;
+            // Down to the scores over the minimap; the list scrolls.
+            Allies.style.maxHeight = Mathf.Max(120, canvasHeight - Mathf.Max(279, Minimap.layout.height) - gap - alliesTop);
+            if (Allies.Q<C3UI.Screens.Menu.C3AlliesPanel>() is { } allies)
+                allies.EdgeTaken = Plans.style.display != DisplayStyle.None && Plans.layout.width > 0 ? Plans.layout.width + 6 : 0;
             Chat.MaximumSize = new Vector2(Mathf.Min(canvasWidth / 2, canvasWidth - 280 - 2 * gap - 16),
                 Mathf.Min(canvasHeight / 2, canvasHeight - C3UnitControl.Height - messagesBottom - 58));
             // The lists end above the unit control, however tall the column
@@ -289,6 +331,15 @@ namespace C3UI.Controls.Hud
             float listsRoom = canvasHeight - C3UnitControl.Height - gap - (leftTop + unitLists.layout.y);
             ControlGroups.FitHeight(listsRoom);
             Formations.FitHeight(listsRoom);
+        }
+
+        private bool alliesShown;
+
+        public void ShowAllies(bool shown)
+        {
+            if (alliesShown == shown) return;
+            alliesShown = shown;
+            RefreshScale();
         }
 
         private void RefreshScale() => Arrange(contentRect.width, contentRect.height);

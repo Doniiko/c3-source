@@ -261,6 +261,7 @@ namespace C3Runtime
             Add("interface:quicksave", "interface", "Quick save", Key.F5);
             Add("interface:gamemenu", "interface", "Game menu", Key.F10);
             Add("interface:players", "interface", "Players overlay", Key.Tab);
+            Add("interface:allies", "interface", "Allies' stocks", Key.F1);
             Add("interface:screenshotfull", "interface", "Screenshot with interface", Key.PrintScreen);
             Add("interface:screenshot", "interface", "Screenshot without interface", Key.PrintScreen, alt: true,
                 alternative: new C3HotkeyChord(Key.P, control: true, alt: true));

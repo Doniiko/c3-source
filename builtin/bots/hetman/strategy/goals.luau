@@ -1302,7 +1302,7 @@ function goals.track(by_job: { [string]: Force })
          if dist < (op.nearest or math.huge) - NEARER then
             op.nearest, op.nearer_at = dist, now
          end
-         if now >= op.deadline and op.job ~= "riders" and now - (op.nearer_at or -math.huge) < STALLED_SECONDS then
+         if now >= op.deadline and now - (op.nearer_at or -math.huge) < STALLED_SECONDS then
             op.deadline = now + STALLED_SECONDS / 2
          end
       end
@@ -1385,6 +1385,14 @@ local function start_op(cand: Candidate, f: Force): Operation
    return op
 end
 
+-- A plan begun is not weighed as one to choose: who stood a little
+-- stronger than hoped sent every third attack back from half way, and the
+-- next one after it. On its way a force turns back only from what could
+-- beat it, seen for so many seconds together.
+local UNDERWAY_ODDS = 0.6
+local UNDERWAY_ROUTE = 1.1
+local DOUBT_SECONDS: { [string]: number } = { main = 12, riders = 5 }
+
 local function is_op_valid(
    op: Operation,
    f: Force,
@@ -1426,15 +1434,42 @@ local function is_op_valid(
       if f.job == "main" and live_def > 0 and f.strength * 1.25 < live_def * wanted then
          return false
       elseif f.job == "riders" then
-         if live_def > 0 and f.strength * 1.25 < live_def * RIDER_ODDS then
+         if live_def > 0 and f.strength * 1.25 < live_def * RIDER_ODDS * UNDERWAY_ODDS then
             return false
          end
-         if route_threat(f.center, op, RIDER_CORRIDOR) > f.strength * 0.65 then
+         if route_threat(f.center, op, RIDER_CORRIDOR) > f.strength * UNDERWAY_ROUTE then
             return false
          end
       end
    end
    return true
+end
+
+-- The same, of a plan that has looked bad long enough. A target that is
+-- gone, or stands on another land, is no matter of odds.
+local doubt: { [number]: number } = {}
+local function is_op_sound(
+   op: Operation,
+   f: Force,
+   active_posture: posture.Posture,
+   stance: string,
+   wanted: number,
+   land: number
+): boolean
+   if is_op_valid(op, f, active_posture, stance, wanted, land) then
+      doubt[op.id] = nil
+      return true
+   end
+   if
+      op.landmass ~= land
+      or stance == "prepare"
+      or op.target_id ~= nil and op.arrived_at == nil and is_target_gone(op)
+   then
+      return false
+   end
+   local since = doubt[op.id] or world.seconds
+   doubt[op.id] = since
+   return world.seconds - since < (DOUBT_SECONDS[f.job] or 0)
 end
 
 -- Only an empty search permits reconnaissance. A failed gate is binding,
@@ -1493,7 +1528,9 @@ function goals.plan_for(
    end
    if counter then
       local threat = sight.threats[1]
-      if picture.intruding > 0 or (threat and threat.hits) then
+      local nearly = current ~= nil
+         and world.distance(f.center, current) < world.distance(f.center, world.home)
+      if not nearly and (picture.intruding > 0 or (threat and threat.hits)) then
          return hold "protect home"
       end
    end
@@ -1504,7 +1541,7 @@ function goals.plan_for(
       and waving
       and current.state ~= "engaged"
       and memory.is_open(current.id)
-      and not is_op_valid(current, f, active_posture, stance, wanted, land)
+      and not is_op_sound(current, f, active_posture, stance, wanted, land)
    then
       goals.abort(f.job, false)
       current = nil
@@ -1516,7 +1553,7 @@ function goals.plan_for(
       end
       if
          current.state ~= "engaged"
-         and not is_op_valid(current, f, active_posture, stance, wanted, land)
+         and not is_op_sound(current, f, active_posture, stance, wanted, land)
       then
          replan_after[f.job] = now + REPLAN_AFTER_SUCCESS
          return hold "conditions changed"

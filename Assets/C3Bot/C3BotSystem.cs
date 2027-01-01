@@ -598,6 +598,19 @@ namespace C3Bot
             }
         }
 
+        // An ally asks this seat alone for a resource (C3AllyDesk): the event
+        // a ping of the resource gives every allied seat.
+        internal void Asked(uint from, uint to, C3ResourceKind resource)
+        {
+            foreach (C3LuaBot bot in bots)
+                if (bot.Slot == to)
+                    bot.PendingEvents.Add(new EventRow
+                    {
+                        Kind = C3BotEventKind.AllyMark, Tick = (ulong)Interlocked.Read(ref now), Slot = (byte)from,
+                        Reason = 2, Extra = (int)resource
+                    });
+        }
+
         // Drains ended thinks and admits what they sent. True while a seat
         // still thinks.
         private bool Collect()

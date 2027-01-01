@@ -223,6 +223,16 @@ namespace C3World
             return false;
         }
 
+        // Who watches, as the server last told, a MatchWatchers payload.
+        private byte[]? watchers;
+
+        internal bool TryTakeWatchers(out byte[] payload)
+        {
+            payload = watchers!;
+            watchers = null;
+            return payload != null;
+        }
+
         internal bool TryTakeEndCountdown(out byte[] payload) => endCountdowns.TryDequeue(out payload!);
 
         public void SendChat(string text)
@@ -338,6 +348,10 @@ namespace C3World
                 case C3NetworkPacketKind.MatchEndsIn:
                     C3MatchEndsInCodec.Unmarshal(ref reader);
                     endCountdowns.Enqueue(payload);
+                    break;
+                case C3NetworkPacketKind.MatchWatchers:
+                    C3MatchWatchersCodec.Unmarshal(ref reader);
+                    watchers = payload;
                     break;
                 case C3NetworkPacketKind.MatchEnded:
                 {
