@@ -122,6 +122,10 @@ namespace C3UI.Controls
         // A class for a choice's popup item, such as a mark on it, or null.
         public Func<string, string?>? ChoiceClass { get; set; }
 
+        // What a choice means, shown beside the open list while the pointer
+        // is on it, or null for none.
+        public Func<string, string?>? ChoiceTooltip { get; set; }
+
         // A button at the end of a choice's row in the open list, such as a
         // saved entry's delete: its art (a btn.<art> material at its own
         // size), its tooltip and what it does; null for none. A click on it
@@ -249,6 +253,7 @@ namespace C3UI.Controls
             popup = new VisualElement { focusable = true, tabIndex = -1 };
             popup.AddToClassList("c3-select-popup");
             PopupTemplate.CloneTree(popup);
+            if (ChoiceTooltip != null) C3Tooltip.Prefer(popup, C3TooltipPlacement.Beside);
             C3ScrollView options = popup.Q<C3ScrollView>("options");
             popupOptionsScroll = options;
             popupOptions.Clear();
@@ -317,6 +322,12 @@ namespace C3UI.Controls
             option.SetEnabled(IsChoiceAvailable?.Invoke(text) != false);
             option.EnableInClassList("c3-select-option-selected", text == value);
             if (ChoiceClass?.Invoke(text) is { } choiceClass) option.AddToClassList(choiceClass);
+            if (ChoiceTooltip?.Invoke(text) is { } meaning)
+            {
+                option.tooltip = meaning;
+                // The explanation names the choice: no second tooltip for a cut label.
+                option.Q<Label>("label").displayTooltipWhenElided = false;
+            }
             if (ChoiceAction?.Invoke(text) is { } action)
             {
                 option.AddToClassList("c3-select-option-actionable");

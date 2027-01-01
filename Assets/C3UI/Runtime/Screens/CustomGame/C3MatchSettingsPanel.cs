@@ -268,6 +268,7 @@ namespace C3UI.Screens.CustomGame
                 optionFields[option.Key] = AddSelect(fieldList, option.Label,
                     FieldNames.TryGetValue(option.Key, out string name) ? name : option.Key);
                 fieldLabels[option.Key] = option.Label;
+                Explain(optionFields[option.Key], option.Key);
             }
             playerCount = optionFields["start-points"];
             mapPreview = optionFields["map-preview"];
@@ -303,14 +304,7 @@ namespace C3UI.Screens.CustomGame
                     C3Select control = AddSelect(column, fieldLabel, "rule-" + row.Key);
                     optionFields[row.Key] = control;
                     fieldLabels[row.Key] = fieldLabel;
-                    // A rule whose label alone does not say what it does
-                    // explains itself in its label's .hint text.
-                    if (row.Key is "spectator-view" or "spectators" or "spectator-delay" or "squads-in-ships" or "helpers" or "unreachable-construction" or "auto-speed" or "auto-speed-floor" or "shared-army")
-                    {
-                        string label = options.Find(row.Key)!.Label;
-                        buttonTooltip.Bind(control.labelElement, () => new C3TooltipContent(
-                            new C3TooltipName(text.Translate(label)), description: text.Translate(label + ".hint")));
-                    }
+                    Explain(control, row.Key);
                     if (row.Key == "game-speed" && options.Find(AdjustableSpeed) != null)
                     {
                         // Between label and box; the lobby's host gear, with
@@ -333,6 +327,15 @@ namespace C3UI.Screens.CustomGame
                     }
                 }
                 activeOption = string.Empty;
+                VisualElement ruleScroll = owner.Q<VisualElement>("rule-scroll");
+                var explained = new C3LocalizedLabel("@ui.match.hint") { name = "rules-hint" };
+                explained.style.marginTop = explained.style.marginBottom = 0;
+                explained.style.paddingLeft = explained.style.paddingRight = (float)C3Space.Inset;
+                explained.style.flexShrink = 0;
+                explained.style.whiteSpace = WhiteSpace.Normal;
+                explained.style.fontSize = 15;
+                explained.style.opacity = 0.85f;
+                ruleScroll.parent.Insert(ruleScroll.parent.IndexOf(ruleScroll), explained);
                 // At the Game rules heading's end.
                 C3SkinHeader rulesHeading = owner.Q<VisualElement>("rules").Q<C3SkinHeader>();
                 rulesHeading.TitleLabel.style.flexGrow = 1;
@@ -603,6 +606,7 @@ namespace C3UI.Screens.CustomGame
                 optionFields[key] = select;
                 fieldLabels[key] = label;
                 generatorFields.Add(key);
+                Explain(select, key);
             }
 
             // The original lists the starting resources fourth, after three
@@ -2290,6 +2294,8 @@ namespace C3UI.Screens.CustomGame
                     : MainField(key) ? mapHeading
                     : ruleHeadings.TryGetValue(key, out Label rule) ? rule : null;
                 Mark(field, changed, defaultText, heading);
+                if (ValueHint(key, shown) is { } meaning)
+                    field.tooltip = field.tooltip.Length == 0 ? meaning : meaning + "\n" + field.tooltip;
             }
             if (additionalOptions != null)
             {
@@ -2356,6 +2362,33 @@ namespace C3UI.Screens.CustomGame
                     field.EnableInClassList("c3-custom-game-rule-stacked", stacked);
                 }
             }
+        }
+
+        // What a setting does (ui.match.hint.<key>, or its label's .hint) and
+        // what each of its values means (ui.match.hint.<key>.<value>): all of
+        // it at its name, one value's at the box and in the open list. A
+        // setting or value of an addon's without such a text shows none.
+        private void Explain(C3Select field, string key)
+        {
+            buttonTooltip.Bind(field.labelElement, () =>
+            {
+                if (options.Find(key) is not { } option) return null;
+                var lines = new List<string>();
+                string about = text.Key("ui.match.hint." + key, string.Empty);
+                if (about.Length == 0 && option.Label.StartsWith('@')) about = text.Key(option.Label[1..] + ".hint", string.Empty);
+                if (about.Length != 0) lines.Add(about);
+                lines.AddRange(option.Values.Select(value => ValueHint(key, value.Name)).OfType<string>());
+                return lines.Count == 0 ? null
+                    : new C3TooltipContent(new C3TooltipName(text.Translate(option.Label)), description: string.Join("\n", lines));
+            });
+            field.ChoiceTooltip = value => ValueHint(key, value);
+            field.Q<Label>("value").displayTooltipWhenElided = false;
+        }
+
+        private string? ValueHint(string key, string value)
+        {
+            string meaning = text.Key("ui.match.hint." + key + "." + value, string.Empty);
+            return meaning.Length == 0 ? null : ValueText(text, options.Find(key), value) + ": " + meaning;
         }
 
         private static C3Select AddSelect(VisualElement parent, string label, string name)
